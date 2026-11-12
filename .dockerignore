@@ -1,0 +1,14 @@
+data
+node_modules
+.git
+.claude
+*.log
+*.db
+*.db-wal
+*.db-shm
+backups
+Client Details.txt
+How to Add Sending Account.txt
+*.bat
+run-hidden.vbs
+.env

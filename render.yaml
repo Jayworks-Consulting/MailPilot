@@ -1,0 +1,18 @@
+# One-click setup for Render (render.com): New + > Blueprint > pick your MailPilot repository.
+# A paid instance is needed for the persistent disk (and so MailPilot never "falls asleep").
+services:
+  - type: web
+    name: mailpilot
+    runtime: docker
+    plan: starter
+    healthCheckPath: /healthz
+    disk:
+      name: mailpilot-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: MAILPILOT_DATA
+        value: /data
+      # Render asks you for this when you create the service. Pick a long password (10+ characters).
+      - key: MAILPILOT_ADMIN_PASSWORD
+        sync: false

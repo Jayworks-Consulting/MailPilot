@@ -1,0 +1,36 @@
+# MailPilot on any server that has Docker (a VPS). Not tested in this project, so check it on a throwaway server first.
+#   1. copy .env.example to .env and fill it in
+#   2. point your domain's DNS (an "A" record) at this server's IP address
+#   3. run:  docker compose up -d
+# Caddy gets and renews the free https certificate for you.
+services:
+  mailpilot:
+    build: .
+    restart: unless-stopped
+    environment:
+      MAILPILOT_ADMIN_PASSWORD: ${MAILPILOT_ADMIN_PASSWORD:?put it in the .env file}
+      MAILPILOT_PUBLIC_URL: https://${MAILPILOT_DOMAIN:?put it in the .env file}
+    volumes:
+      - mailpilot_data:/data
+    expose:
+      - "8080"
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      MAILPILOT_DOMAIN: ${MAILPILOT_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - mailpilot
+
+volumes:
+  mailpilot_data:
+  caddy_data:
+  caddy_config:

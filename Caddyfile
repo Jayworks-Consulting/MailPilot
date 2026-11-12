@@ -1,0 +1,4 @@
+{$MAILPILOT_DOMAIN} {
+	encode gzip
+	reverse_proxy mailpilot:8080
+}

@@ -1,0 +1,33 @@
+# Fly.io setup (fly.io). Change the app name, then follow HOSTING.md "Option B".
+app = "mailpilot-CHANGE-ME"
+primary_region = "lhr"   # pick the region closest to you and your clients (run: fly platform regions)
+
+[build]
+
+[env]
+  HOST = "0.0.0.0"
+  PORT = "8080"
+  MAILPILOT_DATA = "/data"
+
+[[mounts]]
+  source = "mailpilot_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"      # MailPilot must stay awake to send scheduled emails
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "15s"
+    interval = "30s"
+    method = "GET"
+    path = "/healthz"
+    timeout = "5s"
+
+[[vm]]
+  memory = "512mb"
+  cpu_kind = "shared"
+  cpus = 1

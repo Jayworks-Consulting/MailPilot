@@ -1,0 +1,16 @@
+# Never upload your clients' data, passwords or private notes
+data/
+*.db
+*.db-wal
+*.db-shm
+backups/
+node_modules/
+.claude/
+*.log
+
+# Loose notes that may contain logins
+Client Details.txt
+How to Add Sending Account.txt
+
+# Passwords for your own server setup
+.env
