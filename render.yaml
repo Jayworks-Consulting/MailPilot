@@ -4,6 +4,9 @@ services:
   - type: web
     name: mailpilot
     runtime: docker
+    # Region cannot be changed after creation. Options: oregon, ohio, virginia, frankfurt, singapore.
+    # Frankfurt is the closest to Africa and Europe; change this line before deploying if your clients are elsewhere.
+    region: frankfurt
     plan: starter
     healthCheckPath: /healthz
     disk:
