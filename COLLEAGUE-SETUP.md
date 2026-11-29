@@ -71,6 +71,7 @@ Work through this list for every client. Do not skip the first three, because th
 - **Do not reuse one client's list for another.**
 - **Pictures:** use **🖼 Check my pictures** in the editor before sending, so images show for the recipient.
 - **If something looks wrong, stop.** Use **Pause sending** on the campaign.
+- **If you see a red "Sending is paused" banner,** MailPilot stopped this client's sending on purpose because too many emails bounced or were marked as spam in the last week. Nothing is lost: the emails wait. Do not try to work around it. Tell the admin, clean the list (**Deliverability → Verify contacts**), and the admin presses **Resume sending** once it is safe.
 
 ### Getting help
 - Plain-language words (open rate, bounce, DKIM and so on) are explained in the **glossary in the README**.
@@ -85,4 +86,6 @@ Work through this list for every client. Do not skip the first three, because th
 - **Encryption key:** on a computer it lives next to the data; online, set `MAILPILOT_SECRET_KEY` so you can move hosts without retyping passwords.
 - **Updates:** back up first, then replace the program files (not the `data` folder) with the new version and restart. Data upgrades itself on start.
 - **One copy only:** never run the same data folder in two places at once.
+- **Activity log:** **Settings → Activity log** (admin only) shows who sent, deleted, imported or changed what, and when, for every client. It never stores message text or passwords. Download it as a spreadsheet if a client asks "who did this?".
+- **Automatic pause:** if a client's bounces or spam complaints go over your limit (**Deliverability → Automatic safety stop**), all sending for that client stops, you are emailed, and only you can resume it. Look at the list and the content first. You can change the limits there.
 - **Leaving staff:** remove the operator password or their Google email under *Operators*; they are signed out straight away.

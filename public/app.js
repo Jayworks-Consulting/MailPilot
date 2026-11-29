@@ -1211,6 +1211,22 @@ views.settings = async (op, id) => {
     $('#op-gsave', el)?.addEventListener('click', () => save({ google: $('#op-g', el).value }));
   }).catch(() => {});
 
+  api('/activity').then((first) => {
+    const el = document.createElement('div'); el.className = 'card';
+    let rows = first.rows, lastBatch = first.rows.length;
+    el.innerHTML = `<h2>Activity log</h2>
+      <p>Who did what, and when. Only the admin can see this. It records actions (sent, deleted, imported, changed access), never message text, contact details or passwords, and is kept for about 13 months.</p>
+      <div class="row" style="gap:10px;align-items:center;margin-bottom:8px"><label style="margin:0">Client <select id="ac-c" data-nodraft style="width:auto"><option value="0">All clients</option>${first.clients.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></label><a class="btn" href="/api/activity/export">⬇ Download as spreadsheet (CSV)</a></div>
+      <div id="ac-t"></div>`;
+    $('#main').append(el);
+    const draw = () => {
+      $('#ac-t', el).innerHTML = rows.length ? `<table><tr><th>When</th><th>Who</th><th>Client</th><th>What</th></tr>${rows.map((r) => `<tr><td>${dt(r.at)}</td><td>${esc(r.who === 'MailPilot' ? 'MailPilot (automatic)' : r.who)}${r.role === 'operator' ? ' <span class="badge">operator</span>' : ''}</td><td>${esc(r.client)}</td><td>${esc(r.action)}${r.detail ? `<div class="hint">${esc(r.detail)}</div>` : ''}</td></tr>`).join('')}</table>${lastBatch >= 200 ? '<p><button id="ac-more" class="small">Show older</button></p>' : ''}` : '<p class="hint">Nothing recorded yet. Actions appear here as they happen.</p>';
+      $('#ac-more', el)?.addEventListener('click', guard(async () => { const r = await api(`/activity?client=${$('#ac-c', el).value}&before=${rows[rows.length - 1].id}`); rows = rows.concat(r.rows); lastBatch = r.rows.length; draw(); }));
+    };
+    $('#ac-c', el).onchange = guard(async () => { const r = await api(`/activity?client=${$('#ac-c', el).value}`); rows = r.rows; lastBatch = r.rows.length; draw(); });
+    draw();
+  }).catch(() => {});
+
   renderGeoCard({ $, esc, api, toast, guard, main, every });
   api('/hosting').then((h) => {
     const el = document.createElement('div'); el.className = 'card';
@@ -1432,16 +1448,21 @@ api('/security').then((sec) => {
 
 // ---- login-problem alerts (banner on every page + optional desktop notification)
 const seenAlerts = new Set();
+const pausedBar = (a) => `<div class="alert error"><span>⏸ <b>${esc(a.name)}</b> for this client. ${esc(a.message)}</span><span class="row" style="gap:8px"><a href="#/deliverability">Deliverability</a>${window.__mpRole === 'operator' ? '<span class="hint">Ask the admin to review and resume.</span>' : '<button data-resume>Resume sending</button>'}</span></div>`;
 async function loadAlerts() {
   let list;
   try { list = await api('/alerts'); } catch { return; }
   const bar = $('#alert-bar');
   const canAsk = 'Notification' in window && Notification.permission === 'default';
-  bar.innerHTML = list.map((a) => `<div class="alert ${a.level}"><span>${a.level === 'error' ? '⚠' : 'ℹ'} <b>${esc(a.name)}</b> — ${a.level === 'error' ? 'wrong username or password. Sending from this account is paused.' : esc(a.message)}</span><span class="row" style="gap:8px"><a href="#/settings/edit/${a.account_id}">Fix now</a>${canAsk && a.level === 'error' ? '<button data-notif>🔔 Desktop alerts</button>' : ''}</span></div>`).join('');
+  bar.innerHTML = list.map((a) => a.kind === 'sending_paused' ? pausedBar(a) : `<div class="alert ${a.level}"><span>${a.level === 'error' ? '⚠' : 'ℹ'} <b>${esc(a.name)}</b> — ${a.level === 'error' ? 'wrong username or password. Sending from this account is paused.' : esc(a.message)}</span><span class="row" style="gap:8px"><a href="#/settings/edit/${a.account_id}">Fix now</a>${canAsk && a.level === 'error' ? '<button data-notif>🔔 Desktop alerts</button>' : ''}</span></div>`).join('');
   $('[data-notif]', bar)?.addEventListener('click', async () => { await Notification.requestPermission(); loadAlerts(); });
+  $('[data-resume]', bar)?.addEventListener('click', async () => {
+    if (!confirm('Resume sending for this client?\n\nCheck the Deliverability page first. If the list is still bad, sending will pause again.')) return;
+    try { await api('/sending/resume', 'POST', {}); toast('Sending resumed'); loadAlerts(); } catch (e) { toast(e.message); }
+  });
   for (const a of list) {
     const key = a.account_id + a.level + (a.at || '');
-    if (a.level === 'error' && !seenAlerts.has(key)) {
+    if (a.level === 'error' && a.kind !== 'sending_paused' && !seenAlerts.has(key)) {
       seenAlerts.add(key);
       toast(`⚠ Wrong username or password for “${a.name}”`, true);
       if ('Notification' in window && Notification.permission === 'granted') new Notification('MailPilot: sign-in failed', { body: `Wrong username or password for “${a.name}”. Sending is paused until you fix it.` });

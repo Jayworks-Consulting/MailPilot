@@ -14,8 +14,8 @@ const ADMIN_PW = 'admin-password-for-tests', OP_PW = 'operator-password-for-test
 
 test('which requests an operator may not make', () => {
   for (const [m, p] of [['GET', '/api/backup'], ['GET', '/api/encryption/key'], ['POST', '/api/backup/restore'], ['GET', '/api/hosting'], ['GET', '/api/keys'], ['POST', '/api/security/password'],
-    ['POST', '/api/accounts'], ['PUT', '/api/accounts/3'], ['DELETE', '/api/accounts/3'], ['POST', '/api/workspaces'], ['DELETE', '/api/workspaces/2'], ['PUT', '/api/settings'], ['GET', '/api/webhooks']]) assert.equal(operatorDenied(m, p), true, `${m} ${p}`);
-  for (const [m, p] of [['GET', '/api/accounts'], ['GET', '/api/campaigns'], ['POST', '/api/campaigns'], ['PUT', '/api/campaigns/1'], ['POST', '/api/send-test'], ['GET', '/api/contacts'], ['POST', '/api/contacts/import'],
+    ['GET', '/api/activity'], ['GET', '/api/activity/export'], ['POST', '/api/sending/resume'], ['POST', '/api/accounts'], ['PUT', '/api/accounts/3'], ['DELETE', '/api/accounts/3'], ['POST', '/api/workspaces'], ['DELETE', '/api/workspaces/2'], ['PUT', '/api/settings'], ['GET', '/api/webhooks']]) assert.equal(operatorDenied(m, p), true, `${m} ${p}`);
+  for (const [m, p] of [['GET', '/api/sending'], ['GET', '/api/alerts'], ['GET', '/api/accounts'], ['GET', '/api/campaigns'], ['POST', '/api/campaigns'], ['PUT', '/api/campaigns/1'], ['POST', '/api/send-test'], ['GET', '/api/contacts'], ['POST', '/api/contacts/import'],
     ['GET', '/api/templates'], ['GET', '/api/workspaces'], ['GET', '/api/settings'], ['GET', '/api/report'], ['GET', '/api/deliverability/health']]) assert.equal(operatorDenied(m, p), false, `${m} ${p}`);
 });
 

@@ -36,6 +36,8 @@ import { replyOf, checkReply, cleanReply } from './lib/reply.js';
 import { backupArchive, backupStatus, startBackups, BACKUP_DIR } from './lib/backup.js';
 import { restoreArchive } from './lib/restore.js';
 import { operatorDenied, emailInList, parseEmailList, ADMIN_ONLY_MESSAGE } from './lib/roles.js';
+import { describe as describeAction, targetName, record as recordActivity, recent as recentActivity, prune as pruneActivity } from './lib/activity.js';
+import { sendingState, isPaused, resumeSending } from './lib/clientguard.js';
 import { buildEmail, analyze, newToken, SAMPLE_CONTACT, safeJson, esc, utmOf, footerSettings, cleanFooter, frameSettings, cleanFrame, SOCIALS } from './lib/render.js';
 import { sendMail, verifyAccount, dropTransport, friendlyError, fromHeader } from './lib/mail.js';
 import { sendTimeInfo, onAuthFailure, clearAuthError, recheckAccount, startWorker, startCampaign, notifyOwner, resolveAudience, enrollInAutomations, baseUrl, delayMs, warmupDay, warmupCap, effectiveCap, sentToday } from './lib/worker.js';
@@ -257,8 +259,16 @@ route('PUT', '/api/settings', ({ body }) => {
 });
 
 // accounts
-route('GET', '/api/alerts', () => all("SELECT id, name, auth_error, auth_error_at, in_error FROM accounts WHERE COALESCE(auth_error,'')<>'' OR COALESCE(in_error,'')<>''")
-  .flatMap((a) => [a.auth_error && { account_id: a.id, name: a.name, level: 'error', message: a.auth_error, at: a.auth_error_at }, a.in_error && { account_id: a.id, name: a.name, level: 'warn', message: 'Incoming mail: ' + a.in_error }]).filter(Boolean));
+route('GET', '/api/alerts', () => [...(isPaused() ? [{ kind: 'sending_paused', level: 'error', name: 'Sending is paused', message: sendingState().reason, at: sendingState().at }] : []), ...all("SELECT id, name, auth_error, auth_error_at, in_error FROM accounts WHERE COALESCE(auth_error,'')<>'' OR COALESCE(in_error,'')<>''")
+  .flatMap((a) => [a.auth_error && { account_id: a.id, name: a.name, level: 'error', message: a.auth_error, at: a.auth_error_at }, a.in_error && { account_id: a.id, name: a.name, level: 'warn', message: 'Incoming mail: ' + a.in_error }]).filter(Boolean)]);
+route('GET', '/api/sending', () => sendingState());
+route('POST', '/api/sending/resume', ({ actor }) => { need(isPaused(), 'Sending is not paused.'); resumeSending(actor); return { ok: true }; });
+route('GET', '/api/activity', ({ query }) => ({ rows: recentActivity({ ws: Number(query.client) || 0, limit: Number(query.limit) || 200, before: Number(query.before) || 0 }), clients: listWorkspaces().map((w) => ({ id: w.id, name: w.name })) }));
+route('GET', '/api/activity/export', () => {
+  const cell = (v) => { const t = String(v ?? '').replace(/"/g, '""'); return `"${/^[=+\-@]/.test(t) ? "'" + t : t}"`; };    // a spreadsheet must never run a cell as a formula
+  const lines = recentActivity({ limit: 1000 }).map((r) => [new Date(r.at).toISOString(), r.client, r.who, r.role, r.action, r.detail].map(cell).join(','));
+  return { __raw: ['When,Client,Who,Role,What,Detail', ...lines].join('\r\n'), type: 'text/csv', filename: 'mailpilot-activity.csv' };
+});
 route('GET', '/api/accounts', () => all('SELECT * FROM accounts ORDER BY id').map(cleanAccount));
 const accFields = ['name', 'type', 'host', 'port', 'secure', 'user', 'pass', 'from_name', 'from_email', 'reply_to', 'imap_host', 'imap_port', 'imap_secure', 'per_minute', 'daily_limit', 'warmup', 'in_type'];
 route('POST', '/api/accounts', ({ body }) => {
@@ -2044,7 +2054,10 @@ const SESSION_MS = 30 * 86400000;
 const cookieGet = (req, name) => (String(req.headers.cookie || '').match(new RegExp('(?:^|;\\s*)' + name + '=([A-Za-z0-9_.-]+)')) || [])[1];
 const cookieOf = (req) => cookieGet(req, 'mp_session');
 const sessionOf = (req) => { const t = cookieOf(req); const s = t && sessions.get(t); if (s && s.exp > Date.now()) return s; if (t) sessions.delete(t); return null; };
-const roleOf = (req) => sessionOf(req)?.role || 'admin';   // no session means the owner on their own computer
+const roleOf = (req) => sessionOf(req)?.role || 'admin';
+// who is acting, for the activity log: a Google email, or the role when a shared password was used
+const actorOf = (req) => { const s = sessionOf(req); return { who: s?.email || (s ? (s.role === 'operator' ? 'Operator' : 'Admin') : 'Admin (this computer)'), role: s?.role || 'admin' }; };
+const audit = (req, action, detail = '', ws = 1) => recordActivity({ ...actorOf(req), ws, action, detail });   // no session means the owner on their own computer
 
 // ---- Sign in with Google (OpenID Connect authorization-code flow with PKCE)
 const GOOGLE_AUTH = process.env.GOOGLE_AUTH_URL || 'https://accounts.google.com/o/oauth2/v2/auth';
@@ -2166,7 +2179,8 @@ async function handleAuth(req, res, url) {
       if (!emailAllowed(email, cfg.allowed)) { noteFail(ip); return html(403, authMessage('Not on the access list', `${email} is not allowed to use this MailPilot. Ask the owner to add your email address in Settings → Security.`)); }
       if (row) run('UPDATE google_users SET name=?, picture=?, last_login=? WHERE email=?', claims.name || '', claims.picture || '', now(), email);
       else run('INSERT INTO google_users(email,name,picture,created_at,last_login) VALUES(?,?,?,?,?)', email, claims.name || '', claims.picture || '', now(), now()); // first sign-in = sign-up
-      startSession(req, res, email, emailInList(email, googleOperators()) ? 'operator' : 'admin');
+      const gRole = emailInList(email, googleOperators()) ? 'operator' : 'admin';
+      startSession(req, res, email, gRole); recordActivity({ who: email, role: gRole, action: 'Signed in with Google', detail: ip });
       return redirect('/');
     } catch (e) { noteFail(ip); return html(400, authMessage('Google sign-in failed', e.message)); }
   }
@@ -2177,9 +2191,9 @@ async function handleAuth(req, res, url) {
     if (loginBlocked(ip)) { send(res, 429, { error: 'Too many attempts. Try again in 15 minutes.' }); return true; }
     const body = safeJson(await readBody(req), {});
     if (!adminHash()) { if (googleOn()) send(res, 400, { error: 'Password sign-in is not turned on. Use “Continue with Google”.' }); else send(res, 200, { ok: true }); return true; }
-    if (checkPw(body.password || '', adminHash())) { startSession(req, res, '', 'admin'); send(res, 200, { ok: true }); return true; }
-    if (operatorHash() && checkPw(body.password || '', operatorHash())) { startSession(req, res, '', 'operator'); send(res, 200, { ok: true }); return true; }
-    noteFail(ip); send(res, 401, { error: 'Wrong password' }); return true;
+    if (checkPw(body.password || '', adminHash())) { startSession(req, res, '', 'admin'); recordActivity({ who: 'Admin', role: 'admin', action: 'Signed in', detail: ip }); send(res, 200, { ok: true }); return true; }
+    if (operatorHash() && checkPw(body.password || '', operatorHash())) { startSession(req, res, '', 'operator'); recordActivity({ who: 'Operator', role: 'operator', action: 'Signed in', detail: ip }); send(res, 200, { ok: true }); return true; }
+    noteFail(ip); recordActivity({ who: 'Unknown', role: '', action: 'Failed sign-in attempt', detail: ip }); send(res, 401, { error: 'Wrong password' }); return true;
   }
   if (p === '/api/logout' && req.method === 'POST') {
     const t = cookieOf(req); if (t) sessions.delete(t);
@@ -2200,6 +2214,10 @@ async function handleAuth(req, res, url) {
     if (p === '/api/security' && req.method === 'GET') send(res, 200, { signed_in: true, email: sessionOf(req)?.email || '', role: 'operator' });
     else send(res, 403, { error: ADMIN_ONLY_MESSAGE, role: 'operator' });
     return true;
+  }
+  if (req.method === 'POST' && p.startsWith('/api/security/')) {
+    const what = { '/api/security/password': 'Changed or removed the admin password', '/api/security/google': 'Changed Google sign-in', '/api/security/google/users': 'Changed who may sign in with Google', '/api/security/operators': 'Changed operator access' }[p] || 'Changed security settings';
+    res.on('finish', () => { if (res.statusCode === 200) audit(req, what); });
   }
   if (p === '/api/security' && req.method === 'GET') {
     const c = googleCfg(), s = sessionOf(req);
@@ -2492,14 +2510,17 @@ async function handle(req, res, url) {
       const origin = req.headers.origin;
       if (origin && new URL(origin).host !== req.headers.host) return send(res, 403, { error: 'Cross-origin request blocked' });
       if (roleOf(req) === 'operator' && operatorDenied(req.method, url.pathname)) return send(res, 403, { error: ADMIN_ONLY_MESSAGE, role: 'operator' });
-      if (url.pathname === '/api/backup/restore' && req.method === 'POST') return send(res, 200, await restoreArchive(await readBinary(req, 250e6)));
+      if (url.pathname === '/api/backup/restore' && req.method === 'POST') { const restored = await restoreArchive(await readBinary(req, 250e6)); audit(req, 'Restored a backup'); return send(res, 200, restored); }
+      const hit = describeAction(req.method, url.pathname);
       for (const r of routes) {
         if (r.method !== req.method) continue;
         const m = url.pathname.match(r.re);
         if (!m) continue;
         const raw = ['POST', 'PUT', 'DELETE'].includes(req.method) ? await readBody(req) : '';
         const body = raw ? JSON.parse(raw) : {};
-        const out = await r.handler({ params: m.groups || {}, query: Object.fromEntries(url.searchParams), body, ws: requestedWs(req, url) });
+        const wsNow = requestedWs(req, url), named = hit ? targetName(hit.kind, hit.id) : '';          // the name is read first: a deleted thing is gone afterwards
+        const out = await r.handler({ params: m.groups || {}, query: Object.fromEntries(url.searchParams), body, ws: wsNow, actor: actorOf(req) });
+        if (hit) audit(req, hit.action, named ? `“${named}”` : (typeof body.name === 'string' && body.name ? `“${body.name}”` : hit.id ? `#${hit.id}` : ''), wsNow);
         if (out?.__raw !== undefined) {
           res.writeHead(200, { 'Content-Type': out.binary ? out.type : out.type + '; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Disposition': `attachment; filename="${out.filename}"` });
           return res.end(out.__raw);
@@ -2534,6 +2555,7 @@ server.on('error', (e) => {
   throw e;
 });
 try { const r = sealStoredSecrets(); if (r.sealed) sealBackupFiles(BACKUP_DIR); if (r.sealed || r.lost) console.log(`[secrets] encrypted ${r.sealed} stored secret(s)` + (r.lost ? `; ${r.lost} could not be unlocked and need to be entered again` : '')); } catch (e) { console.error('[secrets]', e.message); }
+pruneActivity(); setInterval(pruneActivity, 12 * 3600e3).unref();   // the activity log keeps about 13 months
 server.listen(PORT, HOST, () => {
   startWorker(); // only the instance that owns the port sends mail (prevents double sending)
   startBackups();

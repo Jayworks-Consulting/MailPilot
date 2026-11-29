@@ -35,6 +35,8 @@ Environment variables are listed in `.env.example` and `HOSTING.md`. The importa
 | `lib/secrets.js` | Encryption of stored passwords and tokens |
 | `lib/backup.js`, `lib/restore.js` | Daily backups, download, restore |
 | `lib/roles.js` | Who may do what (admin and operator) |
+| `lib/activity.js` | The activity log: what is worth recording (`ACTIONS`), recording and listing it |
+| `lib/clientguard.js` | The client-wide automatic pause (see below) |
 | `lib/netutil.js`, `lib/geo.js` | Who is on the other end of a request; approximate reader location |
 | `public/app.js` | The shell: navigation, settings, shared helpers. Other `public/*.js` files are one screen each |
 | `test/` | `node --test` suites |
@@ -67,12 +69,20 @@ Each client is a **workspace** with its **own SQLite file** (contacts, lists, ca
 4. Opens, clicks and unsubscribes come back through the tracking routes; bounces and complaints come from provider webhooks or from `lib/bounces.js` reading the mailbox. They update contacts, suppressions and reports.
 5. The **sink** account type writes the email to a "Test outbox" instead of sending. The **practice client** (`POST /api/workspaces/sample`) uses only that, so a new person can learn without risk.
 
+## The activity log
+`lib/activity.js` keeps `ACTIONS`, one table that says which requests are worth recording and in what words ("Deleted a list"). `server.js` calls it in **one place**, right after a handler succeeds, so a refused or failed request is never recorded as done. It stores who (Google email, or Admin / Operator for a shared password), the client, the action and a short detail (the name of the thing, read *before* the action because a deleted thing is gone afterwards). **It never stores bodies, contact details, message text or passwords.** Sign-ins, failed sign-ins, security changes, backups and the automatic pauses are recorded too. Entries live in the main database (so they are in backups), are kept about 13 months, and are admin-only (`/api/activity`, CSV export). **To log a new kind of action, add one line to `ACTIONS`.**
+
+## The automatic pause
+There are two guards, both using the limits in Deliverability → Automatic safety stop:
+1. **Per campaign** (`guardCampaigns` in `lib/worker.js`): pauses one sending campaign whose own bounce or complaint rate is too high.
+2. **Per client** (`lib/clientguard.js`): looks at everything the client sent in the last 7 days, campaigns and automations together, and when the rate is too high it stops **all** sending for that client. Emails stay queued. The worker checks it *before* it sends anything, so a client already over the limit never sends one extra email. It shows as a red alert on every page, emails the owner, is written to the activity log, and **only the admin can resume** (`POST /api/sending/resume`). After a resume only newer emails are counted, so the same old numbers cannot pause it again straight away.
+
 ## Secrets
 Sending-account passwords, API tokens, webhook secrets and the Google client secret are encrypted at rest (`lib/secrets.js`). The key is `MAILPILOT_SECRET_KEY`, or a file next to the data that is **not** included in backups. Never log a secret and never return one from an API (accounts return a mask).
 
 ## Rules that must never break
 1. Unsubscribe always works, on every email, and a suppressed address is never mailed again.
-2. Every send goes through the worker and `lib/mail.js`; do not send mail from a route handler.
+2. Every send goes through the worker and `lib/mail.js`; do not send mail from a route handler. A client paused by the guard sends nothing until the admin resumes it.
 3. No query or file operation may cross client (workspace) boundaries.
 4. Public (step 2) endpoints expose no admin data and no contact details beyond the recipient's own.
 5. Secrets are encrypted at rest, masked in responses, and never logged.
