@@ -1,5 +1,22 @@
-import { STARTERS, BLOCKS } from './starters.js';
+import { BLOCKS } from './starters.js';
 import { createBuilder, newDoc, parseDoc } from './builder.js';
+import { initContacts } from './contacts.js';
+import { initCampaigns } from './campaigns.js';
+import { createAsk } from './ui.js';
+import { initAutomations } from './automation.js';
+import { initAnalytics } from './analytics.js';
+import { initInbox } from './inbox.js';
+import { initCalendar } from './calendar.js';
+import { initForms } from './forms.js';
+import { initTemplates } from './templates.js';
+import { initClients } from './clients.js';
+import { initReports } from './reports.js';
+import { initDeliverability } from './deliverability.js';
+import { initSettings } from './settings.js';
+import { initHome } from './home.js';
+import { renderGeoCard } from './geo.js';
+import { createCodeEditor, BOILERPLATE } from './htmleditor.js';
+import { createWriter, compose, readSource, stripMarker, isWriterHtml } from './writer.js';
 
 // ---------- tiny helpers ----------
 const $ = (s, el = document) => el.querySelector(s);
@@ -13,7 +30,7 @@ const store = { get: (k, d) => { try { return JSON.parse(localStorage.getItem('m
 // The client (workspace) this tab is working for. Kept per tab so two tabs can never cross over.
 let WS = '1';
 try { WS = sessionStorage.getItem('mp_ws') || localStorage.getItem('mp_ws') || '1'; } catch {}
-const setWs = (id) => { WS = String(id); try { sessionStorage.setItem('mp_ws', WS); localStorage.setItem('mp_ws', WS); } catch {} document.cookie = `mp_ws=${WS}; path=/; SameSite=Strict`; };
+const setWs = (id) => { WS = String(id); try { sessionStorage.setItem('mp_ws', WS); localStorage.setItem('mp_ws', WS); } catch {} document.cookie = `mp_ws=${WS}; path=/; SameSite=Strict${location.protocol === 'https:' ? '; Secure' : ''}`; };
 setWs(WS);
 
 async function api(path, method = 'GET', body) {
@@ -25,6 +42,15 @@ async function api(path, method = 'GET', body) {
   if (!r.ok) throw new Error(j.error || 'Something went wrong');
   return j;
 }
+// click a read-only box (embed code, link, key) to select all of it
+document.addEventListener('click', (e) => { const t = e.target; if (t && t.matches && t.matches('input[readonly], textarea[readonly]')) t.select(); });
+const replyBox = (sel, addr, id) => `<div class="reply-opts"><label><input type="radio" name="${id}" value="" ${!sel ? 'checked' : ''}> <b>Replies come to me</b> <span class="hint">(the sending account’s address)</span></label>
+      <label><input type="radio" name="${id}" value="custom" ${sel === 'custom' ? 'checked' : ''}> <b>Replies go to another address</b> <span class="hint">(for example the client’s support inbox)</span></label>
+      <label><input type="radio" name="${id}" value="none" ${sel === 'none' ? 'checked' : ''}> <b>No-reply</b> <span class="hint">(replies are not wanted)</span></label>
+      <input id="${id}-to" value="${esc(addr)}" placeholder="${sel === 'none' ? 'noreply@yourdomain.com (optional)' : 'name@example.com'}" style="margin:6px 0 0 24px;width:calc(100% - 24px);${sel ? '' : 'display:none'}">
+      <div class="hint" style="margin-left:24px" id="${id}-hint">${sel === 'none' ? 'People’s “Reply” will go to the no-reply address, the email is marked as automated so out-of-office replies stay away, and the footer says replies are not monitored. <b>Heads up:</b> inbox providers like emails people can answer, so for marketing emails “Replies come to me” usually delivers better.' : ''}</div></div>`;
+const fileKb = (n) => (n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB');
+const readFile = (f) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.onerror = () => no(new Error('Could not read ' + f.name)); r.readAsDataURL(f); });
 function toast(msg, err) {
   const d = document.createElement('div'); d.textContent = msg; if (err) d.className = 'err';
   $('#toast').append(d); setTimeout(() => d.remove(), err ? 6000 : 2800);
@@ -36,11 +62,58 @@ function modal(html, { wide } = {}) {
   const back = document.createElement('div'); back.className = 'back';
   back.innerHTML = `<div class="modal ${wide ? 'wide' : ''}">${html}</div>`;
   root.append(back);
-  const close = () => back.remove();
-  back.addEventListener('mousedown', (e) => { if (e.target === back) close(); });
-  return { el: $('.modal', back), close };
+  const opener = document.activeElement;
+  const onKey = (e) => {
+    if (back !== root.lastElementChild) return; // only the top-most dialog reacts
+    if (e.key === 'Escape') { e.preventDefault(); dismiss(); }
+    else if (e.key === 'Tab') { // keep keyboard focus inside the dialog
+      const f = $$('input:not([type=hidden]):not([disabled]), select, textarea, button:not([disabled]), a[href], [tabindex="0"]', back).filter((x) => x.offsetParent !== null);
+      if (!f.length) return;
+      const first = f[0], last = f[f.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    }
+  };
+  const box = $('.modal', back); box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true');
+
+  // ---- drafts: what you typed is kept if the window closes by accident (click outside, Esc),
+  // and is put back the next time the same window opens in the same state. Saving or Cancel clears it.
+  const title = ($('h1, h2, h3', box)?.textContent || '').trim().slice(0, 60);
+  const fieldsOf = () => $$('input, textarea, select', box).filter((x) => !/^(password|file|hidden|submit|button)$/.test(x.type) && !x.readOnly && !x.disabled && !x.hasAttribute('data-nodraft'));
+  const fid = (x, i) => x.id || x.dataset.f || x.name || 'f' + i;
+  const read = () => Object.fromEntries(fieldsOf().map((x, i) => [fid(x, i), x.type === 'checkbox' || x.type === 'radio' ? (x.checked ? 1 : 0) : x.value]));
+  const DK = 'draft.' + title, initial = title ? read() : {}, sig = JSON.stringify(initial);
+  const saveDraft = () => { if (!title) return; try { const v = read(); store.set(DK, JSON.stringify(v) === sig ? null : { sig, t: Date.now(), vals: v }); } catch {} };
+  const apply = (vals) => fieldsOf().forEach((x, i) => {
+    const v = vals[fid(x, i)]; if (v === undefined) return;
+    if (x.type === 'checkbox' || x.type === 'radio') x.checked = !!v; else x.value = v;
+    x.dispatchEvent(new Event('input', { bubbles: true })); x.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  if (title && fieldsOf().length) {
+    const d = store.get(DK, null);
+    if (d && d.sig === sig && Date.now() - d.t < 7 * 86400000) {
+      apply(d.vals);
+      const note = document.createElement('div'); note.className = 'draft-note';
+      note.innerHTML = '<span>↩ Your earlier, unsaved changes were put back.</span><button type="button" class="small ghost">Start fresh</button>';
+      box.prepend(note);
+      $('button', note).onclick = () => { store.set(DK, null); apply(initial); note.remove(); };
+    }
+    const keep = debounce(saveDraft, 400);
+    box.addEventListener('input', keep); box.addEventListener('change', keep);
+  }
+
+  const gone = () => { document.removeEventListener('keydown', onKey, true); back.remove(); try { opener?.focus?.(); } catch {} };
+  const dismiss = () => { saveDraft(); gone(); };               // closed by accident (click outside, Esc): keep what was typed
+  const close = () => { if (title) store.set(DK, null); gone(); }; // closed by the app after saving, or by Cancel: forget it
+  document.addEventListener('keydown', onKey, true);
+  back.addEventListener('mousedown', (e) => { if (e.target === back) dismiss(); });
+  setTimeout(() => { const t = $('input:not([type=hidden]):not([readonly]), textarea, select', box); (t || $('button', box))?.focus?.(); }, 30);
+  return { el: box, close };
 }
 
+const ask = createAsk({ modal, esc, $ });
+let BASE_URL = '';
+api('/settings').then((s) => { BASE_URL = s.base_url || ''; }).catch(() => {});
 let timers = [];
 const every = (fn, ms) => timers.push(setInterval(fn, ms));
 const clearTimers = () => { timers.forEach(clearInterval); timers = []; };
@@ -56,14 +129,20 @@ function createEditor(host, st, opts = {}) {
   let contacts = [];
   host.innerHTML = `
   ${opts.noSubject ? '' : `<div class="two">
-    <div class="field"><label>Subject line</label><input id="ed-subject" placeholder="e.g. Hi {{first_name|there}}, we have news"></div>
-    <div class="field"><label>Preview text <span class="hint">(grey text shown after the subject in inboxes)</span></label><input id="ed-pre" placeholder="Optional"></div>
+    <div class="field"><label>Subject line <span class="hint" id="ed-count"></span></label><div class="row" style="gap:6px;flex-wrap:nowrap"><input id="ed-subject" style="flex:1;min-width:0" placeholder="e.g. Hi {{first_name|there}}, we have news"><select id="ed-submerge" style="width:auto" title="Put the person’s name in the subject" aria-label="Insert a merge tag in the subject"><option value="">＋ Name</option><option value="{{first_name|there}}">First name</option><option value="{{name}}">Full name</option></select></div></div>
+    <div class="field" id="ed-prewrap"><label>Preview text (preheader) <span class="hint">(grey text after the subject in inboxes)</span></label><input id="ed-pre" placeholder="Optional"></div>
   </div>
-  ${opts.ab ? `<div class="field"><label>Subject B for A/B test <span class="hint">(optional — half your audience gets this one, and the report shows which wins)</span></label><input id="ed-subb" placeholder="Leave empty for no A/B test"></div>` : ''}`}
+  ${opts.ab ? `<details class="ab-box" ${st.subject_b ? 'open' : ''}><summary class="hint">＋ Test two subject lines (A/B)</summary><div class="field" style="margin-top:8px"><label>Subject B <span class="hint">(half your audience gets this one, and the report shows which wins)</span></label><input id="ed-subb" placeholder="Leave empty for no A/B test"></div></details>` : ''}`}
+  ${opts.frame ? '<div class="ed-frame" id="ed-frame"></div>' : ''}
+  <div id="ed-choose" class="ed-choose" style="display:none"><h2 style="margin-top:0">How would you like to write this email?</h2><div class="choose-grid">
+    <button type="button" data-f="builder"><span>🧱</span><b>Design it</b><small>Drag and drop text, images and buttons. No code needed.</small></button>
+    <button type="button" data-f="code"><span>&lt;/&gt;</span><b>Write HTML</b><small>Type or paste your own HTML for full control.</small></button>
+    <button type="button" data-f="text"><span>✍</span><b>Plain text</b><small>A calm page to write on, like a personal email. Type @ to add their name. Bold and links are optional.</small></button>
+    <button type="button" data-f="upload"><span>📂</span><b>Upload HTML</b><small>Already have an email as an .html file? Open it here to edit and send.</small></button></div><input type="file" id="ed-upfile" accept=".html,.htm,.txt,text/html" hidden>
+    <p class="hint" style="margin:12px 0 0">Or use <b>Start from a template</b> above. You can change the format later and your words come with you.</p></div>
   <div class="editor">
     <div class="ed-bar">
-      <div class="seg" id="ed-mode"><button data-m="html">HTML email</button><button data-m="text">Plain-text email</button></div>
-      <div class="seg" id="ed-src"><button data-s="code">&lt;/&gt; Code</button><button data-s="builder">🧱 Drag &amp; drop builder</button></div>
+      <div class="seg" id="ed-fmt" role="group" aria-label="Email format"><button data-f="builder" title="Design with blocks, no code">🧱 Builder</button><button data-f="code" title="Write or paste HTML">&lt;/&gt; HTML code</button><button data-f="text" title="No design, just words">✍ Plain text</button></div>
       <select id="ed-merge"><option value="">＋ Insert personalisation…</option>
         <option value="{{first_name|there}}">First name (fallback “there”)</option><option value="{{last_name}}">Last name</option>
         <option value="{{name}}">Full name</option><option value="{{email}}">Email address</option>
@@ -76,8 +155,9 @@ function createEditor(host, st, opts = {}) {
       <span class="grow"></span>
       <div class="seg" id="ed-view"><button data-v="write">Write</button><button data-v="split">Side by side</button><button data-v="preview">Preview</button></div>
     </div>
+    <div class="hint" id="ed-tip" style="display:none;padding:6px 2px">Tip: type <code>{{first_name|there}}</code> in any text block to greet each person by name.</div>
     <div class="ed-body" id="ed-body">
-      <div class="ed-write" id="ed-write"><textarea id="ed-ta" spellcheck="false"></textarea><div id="ed-builder" style="display:none;max-height:640px;overflow:auto"></div></div>
+      <div class="ed-write" id="ed-write"><textarea id="ed-ta" spellcheck="false"></textarea><div id="ed-code" style="display:none"></div><div id="ed-writer" style="display:none"></div><div id="ed-builder" style="display:none"></div></div>
       <div class="ed-prev" id="ed-prev">
         <div class="prev-head">
           <div class="seg" id="ed-pane"><button data-p="email">Email</button><button data-p="text">Plain-text version</button></div>
@@ -98,38 +178,72 @@ function createEditor(host, st, opts = {}) {
     const box = $('#ed-builder', host); box.innerHTML = '';
     const inner = document.createElement('div'); box.append(inner);
     const doc = parseDoc(st.html) || newDoc();
-    createBuilder(inner, doc, (html) => { st.html = html; ta.value = html; changed(); });
+    createBuilder(inner, doc, (html) => { st.html = html; ta.value = html; changed(); }, { api, toast, ask, base: () => BASE_URL });
   };
+  let chosen = false, code = null, cmFailed = false, codeP = null;
+  const ensureCode = () => (codeP ||= createCodeEditor($('#ed-code', host), { value: st.html, toast, onChange: (v) => { st.html = v; ta.value = v; changed(); } })
+    .then((c) => { code = c; return c; }).catch((e) => { cmFailed = true; toast(e.message, true); sync(); throw e; }));
+  // plain-text writing: the words are kept as "source" inside the email, and the plain and light-formatting versions are made from it
+  const isWriter = () => st.mode === 'text' || isWriterHtml(st.html);
+  const wSource = () => readSource(st.html) ?? (st.text || '');
+  const wRich = () => st.mode === 'html' && isWriterHtml(st.html);
+  let writer = null, fieldCache = null;
+  const fieldKeys = () => (fieldCache ||= api('/contacts?limit=100').then((r) => [...new Set(r.rows.flatMap((c) => Object.keys(c.fields || {})))]).catch(() => []));
+  const ensureWriter = () => (writer ||= createWriter($('#ed-writer', host), {
+    source: wSource(), rich: wRich(), toast, ask, fields: fieldKeys,
+    onChange: (v) => { Object.assign(st, compose(v, wRich())); changed(); },
+    onRich: (r) => { Object.assign(st, compose(writer.get(), r)); sync(); changed(); renderPreview(); },
+    onFocusMode: (on) => host.classList.toggle('zen', on),
+  }));
+  const fmt = () => (isWriter() ? 'text' : src === 'builder' ? 'builder' : 'code');
+  const blank = () => !!opts.chooser && !chosen && !stripMarker(st.html || '').trim() && !(st.text || '').trim();
   const sync = () => {
     if (st.mode !== 'html') src = 'code';
-    $$('#ed-src button', host).forEach((b) => b.classList.toggle('on', b.dataset.s === src));
-    $('#ed-src', host).style.display = st.mode === 'html' ? '' : 'none';
-    ta.style.display = src === 'builder' ? 'none' : '';
-    $('#ed-builder', host).style.display = src === 'builder' ? '' : 'none';
-    $$('#ed-mode button', host).forEach((b) => b.classList.toggle('on', b.dataset.m === st.mode));
-    $$('#ed-view button', host).forEach((b) => b.classList.toggle('on', b.dataset.v === view));
+    const f = fmt(), isBlank = blank();
+    $('#ed-choose', host).style.display = isBlank ? '' : 'none';
+    $('.editor', host).style.display = isBlank ? 'none' : '';
+    $$('#ed-fmt button', host).forEach((b) => b.classList.toggle('on', b.dataset.f === f));
+    const vw = (f === 'builder' || f === 'text') && view === 'split' ? 'write' : view; // the builder and the writing page are already what you see
+    if (f !== 'text') host.classList.remove('zen');
+    $$('#ed-view button', host).forEach((b) => b.classList.toggle('on', b.dataset.v === vw));
     $$('#ed-dev button', host).forEach((b) => b.classList.toggle('on', b.dataset.d === device));
     $$('#ed-pane button', host).forEach((b) => b.classList.toggle('on', b.dataset.p === pane));
-    $('#ed-blocks', host).style.display = st.mode === 'html' && src === 'code' ? '' : 'none';
+    // only the tools that belong to the chosen format are shown
+    const useCm = f === 'code' && !cmFailed;
+    ta.style.display = f === 'builder' || f === 'text' || useCm ? 'none' : '';
+    $('#ed-writer', host).style.display = f === 'text' ? '' : 'none';
+    $('#ed-code', host).style.display = useCm ? '' : 'none';
+    $('#ed-builder', host).style.display = f === 'builder' ? '' : 'none';
+    $('#ed-blocks', host).style.display = 'none'; // the old block buttons are replaced by the snippet menu in the HTML editor
+    $('#ed-merge', host).style.display = f === 'builder' || f === 'text' ? 'none' : ''; // the writing page has its own @ menu
+    $('#ed-tip', host).style.display = f === 'builder' ? '' : 'none';
     $('#ed-dev', host).style.display = st.mode === 'html' && pane === 'email' ? '' : 'none';
     $('#ed-pane', host).style.display = st.mode === 'html' ? '' : 'none';
-    $('#ed-write', host).style.display = view === 'preview' ? 'none' : '';
-    $('#ed-prev', host).style.display = view === 'write' ? 'none' : '';
-    body.classList.toggle('split', view === 'split');
-    ta.className = st.mode === 'text' ? 'plain' : '';
-    ta.placeholder = st.mode === 'text' ? 'Type your email here, just like writing a normal message…' : 'Paste or type your HTML here. Pick a starter layout from “Start from a template”, or use the buttons above to add blocks.';
-    ta.value = st.mode === 'text' ? st.text : st.html;
+    const pw = $('#ed-prewrap', host); if (pw) pw.style.display = st.mode === 'html' && f !== 'text' ? '' : 'none'; // preview text only exists in HTML emails
+    $('#ed-write', host).style.display = vw === 'preview' ? 'none' : '';
+    $('#ed-prev', host).style.display = vw === 'write' ? 'none' : '';
+    body.classList.toggle('split', vw === 'split');
+    body.classList.toggle('bld', f === 'builder');
+    body.classList.toggle('wrt', f === 'text');
+    ta.className = '';
+    ta.placeholder = 'Paste or type your HTML here. Pick a starter layout from “Start from a template”, or use the buttons above to add blocks.';
+    if (f !== 'text') ta.value = st.html;
+    if (f === 'text' && !isBlank) { ensureWriter().set(wSource(), wRich()); setTimeout(() => writer.refresh(), 0); }
+    if (useCm && !isBlank) ensureCode().then((c) => { c.set(st.html); c.refresh(); }).catch(() => {});
   };
   sync();
   if (!opts.noSubject) {
     $('#ed-subject', host).value = st.subject; $('#ed-pre', host).value = st.preheader;
-    $('#ed-subject', host).oninput = (e) => { st.subject = e.target.value; changed(); };
+    const count = () => { const n = [...st.subject].length; $('#ed-count', host).textContent = n ? `${n} characters${n > 60 ? ' · long, may be cut off on phones' : ''}` : ''; };
+    $('#ed-subject', host).oninput = (e) => { st.subject = e.target.value; count(); changed(); };
+    $('#ed-submerge', host).onchange = (e) => { const v = e.target.value; e.target.value = ''; if (!v) return; const inp = $('#ed-subject', host), a = inp.selectionStart ?? inp.value.length, b = inp.selectionEnd ?? a; inp.setRangeText(v, a, b, 'end'); inp.focus(); inp.dispatchEvent(new Event('input')); };
+    count();
     $('#ed-pre', host).oninput = (e) => { st.preheader = e.target.value; changed(); };
     if (opts.ab) { $('#ed-subb', host).value = st.subject_b || ''; $('#ed-subb', host).oninput = (e) => { st.subject_b = e.target.value; changed(); }; }
   }
 
   const renderPreview = guard(async () => {
-    const p = await api('/preview', 'POST', { mode: st.mode, subject: st.subject, subject_b: st.subject_b, preheader: st.preheader, html: st.html, text: st.text, contact_id: contactId || undefined, account_id: opts.getAccountId?.() || undefined });
+    const p = await api('/preview', 'POST', { mode: st.mode, subject: st.subject, subject_b: st.subject_b, preheader: st.preheader, html: st.html, text: st.text, show_header: st.show_header ?? undefined, show_footer: st.show_footer ?? undefined, contact_id: contactId || undefined, account_id: opts.getAccountId?.() || undefined });
     const stage = $('#ed-stage', host);
     $('#ed-env', host).innerHTML = `<b>${esc(p.subject) || '<i>(no subject)</i>'}</b>${st.preheader ? `<div class="hint">${esc(st.preheader)}</div>` : ''}`;
     $('#ed-size', host).textContent = (p.bytes / 1024).toFixed(1) + ' KB';
@@ -144,21 +258,52 @@ function createEditor(host, st, opts = {}) {
   });
   const livePreview = debounce(renderPreview, 250);
   const changed = () => { opts.onChange?.(st); if (view !== 'write') livePreview(); };
+  // ---- header and footer switches (campaigns): what Settings → Email header & footer holds can be shown or hidden for this one email
+  if (opts.frame) {
+    const bar = $('#ed-frame', host);
+    api('/email-frame').then((fr) => {
+      if (!$('#ed-frame', host)) return;
+      const hv = fr.frame.header, ft = fr.frame.footer, brand = fr.brand;
+      const headerSet = !!((hv.show_logo && (hv.logo_url || brand.logo_url)) || (hv.show_name && brand.name) || hv.tagline);
+      const footerSet = !!(ft.message || ft.legal || ft.privacy_url || ft.terms_url || Object.values(ft.social).some(Boolean));
+      const on = (k, d) => (st[k] == null ? d : !!st[k]);
+      bar.innerHTML = `<b>Header &amp; footer</b>
+        <label title="${headerSet ? 'Your logo or name and tagline at the very top' : 'Nothing is set up for the header yet'}"><input type="checkbox" id="fr-h" ${on('show_header', hv.enabled) ? 'checked' : ''} ${st.mode === 'text' ? 'disabled' : ''}> Header <small class="hint">${headerSet ? '(logo / name, tagline)' : '(not set up yet)'}</small></label>
+        <label title="${footerSet ? 'Your message, social links and legal lines at the bottom' : 'Nothing is set up for the footer details yet'}"><input type="checkbox" id="fr-f" ${on('show_footer', ft.enabled) ? 'checked' : ''}> Footer details <small class="hint">${footerSet ? '(message, social links, legal)' : '(not set up yet)'}</small></label>
+        <span class="hint">🔒 The unsubscribe link${fr.address ? ' and your address are' : ' is'} always included.</span> <a href="#/settings/general" class="hint">Edit in Settings</a>`;
+      const set = (k) => (e) => { st[k] = +e.target.checked; changed(); if (view === 'write') renderPreview(); };
+      $('#fr-h', host).onchange = set('show_header'); $('#fr-f', host).onchange = set('show_footer');
+    }).catch(() => { bar.hidden = true; });
+  }
 
-  ta.oninput = () => { st[st.mode === 'text' ? 'text' : 'html'] = ta.value; changed(); };
+  ta.oninput = () => { if (fmt() === 'code') { st.html = ta.value; changed(); } };
   ta.onkeydown = (e) => { if (e.key === 'Tab') { e.preventDefault(); insert('  '); } };
   function insert(s) {
+    if (code && fmt() === 'code') return code.insert(s);
     const a = ta.selectionStart, b = ta.selectionEnd;
     ta.setRangeText(s, a, b, 'end'); ta.focus(); ta.dispatchEvent(new Event('input'));
   }
-  $('#ed-mode', host).onclick = (e) => { const m = e.target.dataset.m; if (m && m !== st.mode) { st.mode = m; sync(); changed(); renderPreview(); } };
-  $('#ed-src', host).onclick = (e) => {
-    const s = e.target.dataset.s; if (!s || s === src) return;
-    if (s === 'builder') {
-      if (st.html.trim() && !parseDoc(st.html) && !confirm('This email was written as HTML code. Switching to the builder will replace it with a fresh builder layout. Continue?')) return;
-      src = 'builder'; sync(); mountBuilder();
-    } else { src = 'code'; sync(); }
-    renderPreview();
+  const setFormat = (f) => {
+    const was = isWriter();
+    if (f === 'builder' && !was && !(st.mode === 'html' && src === 'builder') && (st.html || '').trim() && !parseDoc(st.html) && !confirm('This email was written as HTML code. The builder will start a fresh layout (your code is not deleted until you edit in the builder). Continue?')) return;
+    if (f === 'text' && !was && stripMarker(st.html || '').trim() && !confirm('Plain text keeps your subject but replaces the HTML design with plain words. Continue?')) return;
+    chosen = true;
+    if (f === 'text') { if (!was) Object.assign(st, compose(st.text || '', false)); src = 'code'; }
+    else {
+      if (was) { st.html = wRich() ? stripMarker(st.html) : ''; }                  // the light-formatting HTML becomes ordinary HTML you can keep editing
+      st.mode = 'html'; src = f === 'builder' ? 'builder' : 'code';
+    }
+    if (f === 'code' && !(st.html || '').trim()) st.html = BOILERPLATE; // never start from an empty box
+    sync(); if (src === 'builder') mountBuilder(); changed(); renderPreview();
+    if (f === 'text') setTimeout(() => writer?.focus(), 50);
+  };
+  $('#ed-fmt', host).onclick = (e) => { const f = e.target.closest('[data-f]')?.dataset.f; if (f && f !== fmt()) setFormat(f); };
+  $('#ed-choose', host).onclick = (e) => { const f = e.target.closest('[data-f]')?.dataset.f; if (f === 'upload') return $('#ed-upfile', host).click(); if (f) setFormat(f); };
+  $('#ed-upfile', host).onchange = async (e) => {
+    const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+    if (f.size > 1.5 * 1024 * 1024) return toast('That file is over 1.5 MB. Email HTML should be far smaller.', true);
+    if (/\.(zip|docx?|pdf|png|jpe?g|gif)$/i.test(f.name)) return toast('Please choose an .html file.', true);
+    st.html = await f.text(); setFormat('code'); toast('Loaded ' + f.name);
   };
   $('#ed-view', host).onclick = (e) => { const v = e.target.dataset.v; if (v) { view = v; store.set('editorView', v); sync(); if (v !== 'write') renderPreview(); } };
   $('#ed-dev', host).onclick = (e) => { const d = e.target.dataset.d; if (d) { device = d; sync(); renderPreview(); } };
@@ -186,32 +331,25 @@ function spamBox(sp) {
   if (!sp) return '';
   const ic = sp.label === 'good' ? '🟢' : sp.label === 'review' ? '🟡' : '🔴';
   const word = { good: 'Low', review: 'Medium', poor: 'High' }[sp.label];
-  return `<details style="margin-bottom:6px"><summary><b>${ic} Spam risk: ${word}</b> <span class="hint">(${sp.score} points — under 2.5 is good${sp.rules.length ? ', click for details' : ''})</span></summary>${sp.rules.map((r) => `<div class="warn" style="margin:4px 0 4px 16px">+${r.points} ${esc(r.why)} <span class="hint">${esc(r.fix)}</span></div>`).join('')}<div class="hint" style="margin-left:16px">An estimate of how spam filters may see this email, not a guarantee.</div></details>`;
+  return `<details style="margin-bottom:6px"><summary><b>${ic} Spam score: ${word}</b> <span class="hint">(${sp.score} points — under 2.5 is good${sp.rules.length ? ', click for details' : ''})</span></summary>${sp.rules.map((r) => `<div class="warn" style="margin:4px 0 4px 16px">+${r.points} ${esc(r.why)} <span class="hint">${esc(r.fix)}</span></div>`).join('')}<div class="hint" style="margin-left:16px">An estimate of how spam filters may see this email, not a guarantee.</div></details>`;
 }
 
-function templatePicker(st, editor, afterLoad) {
-  return guard(async () => {
-    const saved = await api('/templates');
-    const items = [...STARTERS.map((s, i) => ({ ...s, key: 's' + i, starter: true })), ...saved.map((s) => ({ ...s, key: 't' + s.id }))];
-    const m = modal(`<h2>Start from a template</h2><p class="sub">Loading a template replaces what you've written in the editor.</p>
-      <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(180px,1fr))">${items.map((t) => `<div class="stat click" style="cursor:pointer" data-k="${t.key}"><b style="font-size:16px">${esc(t.name)}</b><span>${t.mode === 'text' ? 'Plain text' : 'HTML'}${t.starter ? ' · starter' : ' · yours'}</span></div>`).join('')}</div>`);
-    m.el.onclick = (e) => {
-      const k = e.target.closest('[data-k]')?.dataset.k; if (!k) return;
-      const t = items.find((x) => x.key === k);
-      Object.assign(st, { mode: t.mode, html: t.html || '', text: t.text || '' });
-      if (t.subject && !st.subject) st.subject = t.subject;
-      m.close(); editor.refresh(); afterLoad?.();
-    };
-  });
-}
+let tplApi = null;
+function templatePicker(st, editor, afterLoad) { return tplApi.picker(st, editor, afterLoad); }
 
 // ---------- views ----------
 const views = {};
-const NAV = [['dashboard', '🏠', 'Home'], ['campaigns', '📣', 'Campaigns'], ['contacts', '👥', 'Contacts'], ['forms', '📝', 'Forms'], ['templates', '🧩', 'Templates'], ['automations', '⚡', 'Automations'], ['deliverability', '🛡', 'Deliverability'], ['inbox', '📥', 'Inbox'], ['settings', '⚙️', 'Settings']];
+const NAV = [['dashboard', '🏠', 'Home'], ['campaigns', '📣', 'Campaigns'], ['contacts', '👥', 'Contacts'], ['forms', '📝', 'Signup forms'], ['templates', '🧩', 'Templates'], ['automations', '⚡', 'Automations'], ['deliverability', '🛡', 'Deliverability'], ['inbox', '📥', 'Inbox'], ['settings', '⚙️', 'Settings']];
 const main = $('#main');
 NAV.splice(1, 0, ['clients', '🏢', 'Clients']);
 NAV.splice(3, 0, ['reports', '📊', 'Reports']);
-$('#nav').innerHTML = NAV.map(([id, ic, label]) => `<a data-id="${id}" href="#/${id}">${ic} ${label}</a>`).join('');
+NAV.splice(4, 0, ['calendar', '🗓', 'Calendar']);
+NAV.push(['analytics', '📈', 'Analytics']);
+const NAV_GROUPS = [['', ['dashboard']], ['Work', ['campaigns', 'calendar', 'automations', 'analytics', 'inbox']], ['Audience', ['contacts', 'forms', 'templates']], ['Clients', ['clients', 'reports']], ['Tools', ['deliverability']]];
+{
+  const byId = Object.fromEntries(NAV.map((n) => [n[0], n])), link = ([id, ic, label]) => `<a data-id="${id}" href="#/${id}">${ic} ${label}</a>`;
+  $('#nav').innerHTML = NAV_GROUPS.map(([label, ids]) => (label ? `<div class="nav-label">${label}</div>` : '') + ids.map((id) => byId[id]).filter(Boolean).map(link).join('')).join('') + '<div class="nav-spacer"></div>' + (byId.settings ? link(byId.settings) : '');
+}
 
 // ---------- clients (workspaces): switcher, banner, manage page ----------
 const CLIENT_COLORS = ['#2563eb', '#16a34a', '#db2777', '#ea580c', '#7c3aed', '#0891b2', '#ca8a04', '#dc2626'];
@@ -220,19 +358,20 @@ const swatches = (sel) => `<div class="swatches">${CLIENT_COLORS.map((c) => `<bu
 function bindSwatches(el) { $$('.sw', el).forEach((b) => b.onclick = () => { $$('.sw', el).forEach((x) => x.classList.toggle('on', x === b)); el.dataset.color = b.dataset.c; }); }
 function switchClient(id) { setWs(id); history.replaceState(null, '', '#/'); location.reload(); }
 
-async function loadClients() {
-  try { const r = await api('/workspaces'); CLIENTS = r.workspaces; if (String(r.current) !== WS) setWs(r.current); } catch { return; }
+function applyClients(r) {
+  CLIENTS = r.workspaces; if (String(r.current) !== WS) setWs(r.current);
   const cur = CLIENTS.find((c) => String(c.id) === WS) || CLIENTS[0];
   document.documentElement.style.setProperty('--client', cur.color);
   document.title = cur.name + ' · MailPilot';
-  const live = CLIENTS.filter((c) => !c.archived), warn = live.some((c) => c.id !== cur.id && c.problems), reply = live.some((c) => c.id !== cur.id && c.replies);
+  const live = CLIENTS.filter((c) => !c.archived).sort((x, y) => (y.pinned ? 1 : 0) - (x.pinned ? 1 : 0)), warn = live.some((c) => c.id !== cur.id && c.problems), reply = live.some((c) => c.id !== cur.id && c.replies);
   let box = $('#ws-switch');
   if (!box) { box = document.createElement('div'); box.id = 'ws-switch'; $('.brand').after(box); }
   box.innerHTML = `<button type="button" class="ws-btn" aria-haspopup="true"><i class="ws-dot"></i><span class="ws-name"><small>Working for</small><b>${esc(cur.name)}</b></span>${warn ? '<span class="ws-warn" title="Another client has a sign-in problem">!</span>' : reply ? '<span class="ws-warn info" title="A client replied to an approval request">💬</span>' : ''}<span class="ws-caret">▾</span></button>
-    <div class="ws-menu" hidden>${live.map((c) => `<button type="button" data-ws="${c.id}" class="${c.id === cur.id ? 'on' : ''}"><i class="ws-dot" style="background:${esc(c.color)}"></i><span>${esc(c.name)}</span>${c.problems ? '<em class="ws-bad">⚠ sign-in problem</em>' : c.replies ? `<em class="ws-rep">💬 ${c.replies} ${c.replies > 1 ? 'replies' : 'reply'}</em>` : `<em>${c.contacts} contacts</em>`}</button>`).join('')}<hr>
+    <div class="ws-menu" hidden>${live.length > 6 ? '<input class="ws-find" type="search" placeholder="Find a client…" aria-label="Find a client" autocomplete="off">' : ''}<div class="ws-list">${live.map((c) => `<button type="button" data-ws="${c.id}" data-n="${esc(c.name.toLowerCase())}" class="${c.id === cur.id ? 'on' : ''}"><i class="ws-dot" style="background:${esc(c.color)}"></i><span>${c.pinned ? '📌 ' : ''}${esc(c.name)}</span>${c.problems ? '<em class="ws-bad">⚠ sign-in problem</em>' : c.replies ? `<em class="ws-rep">💬 ${c.replies} ${c.replies > 1 ? 'replies' : 'reply'}</em>` : `<em>${c.contacts} contacts</em>`}</button>`).join('')}</div><hr>
     <button type="button" data-act="new">＋ New client</button><button type="button" data-act="manage">⚙ Manage clients</button></div>`;
-  const menu = $('.ws-menu', box);
-  $('.ws-btn', box).onclick = (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; };
+  const menu = $('.ws-menu', box), find = $('.ws-find', box);
+  $('.ws-btn', box).onclick = (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; if (!menu.hidden && find) { find.value = ''; $$('[data-ws]', menu).forEach((x) => { x.hidden = false; }); setTimeout(() => find.focus(), 20); } };
+  if (find) { find.onclick = (e) => e.stopPropagation(); find.oninput = () => { const q = find.value.trim().toLowerCase(); $$('[data-ws]', menu).forEach((x) => { x.hidden = !!q && !x.dataset.n.includes(q); }); }; find.onkeydown = (e) => { if (e.key === 'Enter') { const f = $$('[data-ws]', menu).find((x) => !x.hidden); if (f) f.click(); } }; }
   menu.onclick = (e) => {
     const b = e.target.closest('button'); if (!b) return;
     menu.hidden = true;
@@ -241,126 +380,105 @@ async function loadClients() {
     else if (b.dataset.act === 'manage') location.hash = '#/clients';
   };
 }
+async function loadClients() {
+  try { applyClients(await api('/workspaces')); } catch { /* the switcher keeps its last state */ }
+}
 document.addEventListener('click', (e) => { const m = $('.ws-menu'); if (m && !m.hidden && !e.target.closest('#ws-switch')) m.hidden = true; });
 
-function newClientModal() {
-  const m = modal(`<h2>New client</h2><p class="hint">Each client gets their own contacts, sending accounts, campaigns and reports.</p>
-    <div class="field"><label>Client name</label><input id="nc-name" placeholder="e.g. Chams Access" maxlength="60"></div>
-    <div class="field"><label>Colour <span class="hint">(shown across the app so you always know who you are working for)</span></label><div id="nc-col" data-color="${CLIENT_COLORS[CLIENTS.length % CLIENT_COLORS.length]}">${swatches(CLIENT_COLORS[CLIENTS.length % CLIENT_COLORS.length])}</div></div>
-    <div class="row"><button class="primary" id="nc-go">Create client</button><button id="nc-x">Cancel</button></div>`);
-  bindSwatches($('#nc-col', m.el)); setTimeout(() => $('#nc-name', m.el).focus(), 30);
-  $('#nc-x', m.el).onclick = m.close;
-  $('#nc-go', m.el).onclick = guard(async () => { const r = await api('/workspaces', 'POST', { name: $('#nc-name', m.el).value, color: $('#nc-col', m.el).dataset.color }); m.close(); switchClient(r.id); });
-  $('#nc-name', m.el).onkeydown = (e) => { if (e.key === 'Enter') $('#nc-go', m.el).click(); };
-}
-
-views.clients = async () => {
-  await loadClients();
-  main.innerHTML = `<h1>Clients</h1><p class="sub">Each client has their own contacts, sending accounts, campaigns, forms and reports — completely separate, so nothing can ever mix.</p>
-    <div class="row" style="margin-bottom:16px"><button class="primary" id="cl-new">＋ New client</button></div>
-    <div class="grid cl-grid">${CLIENTS.map((c) => `<div class="card cl ${c.archived ? 'arch' : ''}" style="border-top:4px solid ${esc(c.color)}" data-id="${c.id}">
-      <h2>${esc(c.name)} ${String(c.id) === WS ? '<span class="badge">current</span>' : ''}${c.archived ? '<span class="badge">archived</span>' : ''}</h2>
-      <div class="cl-stats"><span><b>${c.contacts}</b> contacts</span><span><b>${c.campaigns}</b> campaigns</span><span><b>${c.sent30}</b> sent (30 days)</span></div>
-      ${c.replies ? `<p class="cl-rep">💬 ${c.replies} client ${c.replies > 1 ? 'replies' : 'reply'} to review in Campaigns</p>` : ''}
-      ${c.problems ? '<p class="cl-bad">⚠ A sending account has a wrong username or password. Open this client → Settings.</p>' : ''}
-      ${c.sending ? `<p class="hint">${c.sending} campaign${c.sending > 1 ? 's' : ''} sending now</p>` : ''}
-      <div class="row">${c.archived ? '' : `<button class="primary small" data-a="open">${String(c.id) === WS ? 'Go to dashboard' : 'Open'}</button>`}<button class="small" data-a="edit">Rename / colour</button><button class="small" data-a="arch">${c.archived ? 'Restore' : 'Archive'}</button></div></div>`).join('')}</div>
-    <p class="hint" style="margin-top:14px">Archiving a client stops all of its sending and hides it from the switcher. Nothing is deleted — you can restore it at any time.</p>`;
-  $('#cl-new').onclick = newClientModal;
-  $$('.cl', main).forEach((card) => {
-    const c = CLIENTS.find((x) => String(x.id) === card.dataset.id);
-    $('[data-a="open"]', card)?.addEventListener('click', () => (String(c.id) === WS ? go('#/') : switchClient(c.id)));
-    $('[data-a="edit"]', card).onclick = () => {
-      const m = modal(`<h2>Rename client</h2><div class="field"><label>Name</label><input id="ec-name" value="${esc(c.name)}" maxlength="60"></div>
-        <div class="field"><label>Colour</label><div id="ec-col" data-color="${esc(c.color)}">${swatches(c.color)}</div></div>
-        <div class="row"><button class="primary" id="ec-go">Save</button><button id="ec-x">Cancel</button></div>`);
-      bindSwatches($('#ec-col', m.el)); $('#ec-x', m.el).onclick = m.close;
-      $('#ec-go', m.el).onclick = guard(async () => { await api('/workspaces/' + c.id, 'PUT', { name: $('#ec-name', m.el).value, color: $('#ec-col', m.el).dataset.color }); m.close(); await loadClients(); route(); });
-    };
-    $('[data-a="arch"]', card).onclick = guard(async () => {
-      if (!c.archived && !confirm(`Archive “${c.name}”? Its campaigns stop sending until you restore it. Nothing is deleted.`)) return;
-      await api('/workspaces/' + c.id, 'PUT', { archived: !c.archived });
-      if (!c.archived && String(c.id) === WS) { const next = CLIENTS.find((x) => !x.archived && x.id !== c.id); return switchClient(next ? next.id : 1); }
-      await loadClients(); route();
-    });
-  });
-};
+let clApi = null;
+let settingsApi = null;
+function newClientModal() { return clApi.newClient(); }
 loadClients();
 
-// ---------- client reports ----------
-views.reports = async () => {
-  const my = navToken;
-  if (!$('link[href="/report.css"]')) document.head.insertAdjacentHTML('beforeend', '<link rel="stylesheet" href="/report.css">');
-  const [{ renderReport }, rs] = await Promise.all([import('/report.js'), api('/report/settings')]);
-  if (my !== navToken) return;
-  const range = store.get('reportRange', '30');
-  main.innerHTML = `<div class="rp-noprint"><h1>Reports</h1><p class="sub">A clear summary of results for <b>${esc(rs.client)}</b> — ready to share with them or save as a PDF.</p>
-    <div class="card"><div class="row">
-      <div class="field" style="margin:0"><label>Period</label><select id="rp-range">${[['7', 'Last 7 days'], ['30', 'Last 30 days'], ['90', 'Last 90 days'], ['month', 'This month'], ['lastmonth', 'Last month'], ['custom', 'Custom dates…']].map(([v, t]) => `<option value="${v}" ${v === range ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
-      <span id="rp-cust" class="row" ${range === 'custom' ? '' : 'hidden'}><input type="date" id="rp-from" value="${store.get('reportFrom', '')}"><span>to</span><input type="date" id="rp-to" value="${store.get('reportTo', '')}"></span>
-      <span class="grow"></span>
-      <button class="primary" id="rp-share">🔗 Share with client</button><button id="rp-print">🖨 Print / Save as PDF</button><button id="rp-csv">⬇ Campaigns (CSV)</button><button id="rp-set">✎ Notes &amp; branding</button>
-    </div></div></div><div id="rp" class="rp">Loading…</div>`;
-  let data = null;
-  const load = guard(async () => {
-    const v = $('#rp-range').value; store.set('reportRange', v);
-    $('#rp-cust').hidden = v !== 'custom';
-    let qs = 'range=' + v;
-    if (v === 'custom') {
-      const f = $('#rp-from').value, t = $('#rp-to').value; store.set('reportFrom', f); store.set('reportTo', t);
-      if (!f || !t) { $('#rp').innerHTML = '<p class="rp-muted">Choose a start and end date.</p>'; return; }
-      qs = `from=${f}&to=${t}`;
+// ---------- theme (auto / light / dark) ----------
+const THEMES = ['auto', 'light', 'dark'];
+const getTheme = () => { try { return localStorage.getItem('mp_theme') || 'auto'; } catch { return 'auto'; } };
+function applyTheme(t) {
+  if (t === 'auto') document.documentElement.removeAttribute('data-theme'); else document.documentElement.dataset.theme = t;
+  try { localStorage.setItem('mp_theme', t); } catch {}
+  const b = $('#theme-btn'); if (b) b.textContent = { auto: '🌓 Theme: auto', light: '☀️ Theme: light', dark: '🌙 Theme: dark' }[t];
+}
+const cycleTheme = () => applyTheme(THEMES[(THEMES.indexOf(getTheme()) + 1) % THEMES.length]);
+applyTheme(getTheme());
+{
+  const b = document.createElement('button'); b.id = 'theme-btn'; b.type = 'button'; b.className = 'small ghost'; b.style.cssText = 'margin:0 0 6px 6px;text-align:left'; b.onclick = cycleTheme;
+  $('.side-foot').before(b); applyTheme(getTheme());
+  const q = document.createElement('button'); q.id = 'qs-btn'; q.type = 'button'; q.className = 'qs'; q.innerHTML = '🔎 <span>Search</span> <span class="kbd">Ctrl K</span>'; q.onclick = () => openPalette();
+  $('.brand').after(q);
+}
+$('#toast').setAttribute('aria-live', 'polite');
+
+// ---------- quick search / jump (Ctrl+K or /) ----------
+async function openPalette() {
+  if ($('#pal')) return;
+  const back = document.createElement('div'); back.id = 'pal'; back.className = 'back pal-back';
+  back.innerHTML = `<div class="modal pal" role="dialog" aria-modal="true" aria-label="Quick search"><input id="pal-q" placeholder="Jump to a page, campaign, contact or client…" autocomplete="off" aria-label="Search"><div id="pal-r" role="listbox"></div><div class="hint" style="padding:8px 12px">↑↓ to choose · Enter to open · Esc to close</div></div>`;
+  document.body.append(back);
+  const opener = document.activeElement, input = $('#pal-q', back), list = $('#pal-r', back);
+  const close = () => { document.removeEventListener('keydown', onKey, true); back.remove(); try { opener?.focus?.(); } catch {} };
+  let camps = [], contacts = [], idx = 0, shown = [];
+  api('/campaigns').then((r) => { camps = r; draw(); }).catch(() => {});
+  const ACTIONS = [
+    ['＋ New campaign', () => go('#/campaign/new')], ['✉ Send one quick email', () => composeModal()], ['⬆ Import contacts', () => importModal()],
+    ['🏢 New client', () => newClientModal()], ['🌓 Change theme', () => cycleTheme()], ['🎓 Take the tour', () => window.startMailPilotTour?.()],
+  ];
+  const norm = (x) => String(x || '').toLowerCase();
+  const score = (txt, q) => { const t = norm(txt); if (!q) return 1; if (t.startsWith(q)) return 3; if (t.includes(' ' + q)) return 2.5; if (t.includes(q)) return 2; return 0; };
+  function items(q) {
+    q = norm(q).trim();
+    const out = [];
+    const add = (group, ic, label, sub, fn) => out.push({ group, ic, label, sub, fn });
+    for (const [id, ic, label] of NAV) if (score(label, q)) add('Go to', ic, label, '', () => go('#/' + id));
+    for (const [label, fn] of ACTIONS) if (score(label, q)) add('Do', '', label, '', fn);
+    for (const c of CLIENTS.filter((x) => !x.archived)) if (score(c.name, q) && String(c.id) !== WS) add('Switch client', '🏢', c.name, c.replies || c.problems ? 'needs you' : '', () => switchClient(c.id));
+    if (q) {
+      for (const c of camps.filter((x) => score(x.name, q) || score(x.subject, q)).slice(0, 6)) add('Campaigns', '📣', c.name, `${c.status} · ${c.subject || ''}`, () => go((['draft', 'scheduled'].includes(c.status) ? '#/campaign/edit/' : '#/campaign/') + c.id));
+      for (const c of contacts.slice(0, 6)) add('Contacts', '👤', c.email, `${c.first_name || ''} ${c.last_name || ''}`.trim(), () => editContact(c));
     }
-    const d = await api('/report?' + qs);
-    if (my !== navToken) return;
-    data = d; $('#rp').innerHTML = renderReport(d);
-  });
-  $('#rp-range').onchange = load; $('#rp-from').onchange = load; $('#rp-to').onchange = load;
-  $('#rp-print').onclick = () => print();
-  $('#rp-csv').onclick = () => {
-    if (!data) return;
-    const q = (x) => '"' + String(x ?? '').replace(/"/g, '""') + '"';
-    const rows = [['Campaign', 'Subject', 'Sent', 'Delivered', 'Bounced', 'Opened', 'Clicked', 'Unsubscribed', 'Open rate %', 'Click rate %'],
-      ...data.campaigns.map((c) => [c.name, c.subject, new Date(c.sent_at).toISOString().slice(0, 10), c.delivered, c.bounced, c.opens, c.clicks, c.unsubs, (c.openRate * 100).toFixed(1), (c.clickRate * 100).toFixed(1)])];
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + rows.map((r) => r.map(q).join(',')).join('\r\n')], { type: 'text/csv' }));
-    a.download = `${(rs.client || 'report').replace(/[^a-z0-9]+/gi, '-')}-campaigns-${new Date(data.range.from).toISOString().slice(0, 10)}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    return out.sort((x, y) => 0).slice(0, 24);
+  }
+  function draw() {
+    shown = items(input.value); idx = Math.min(idx, Math.max(0, shown.length - 1));
+    let last = '';
+    list.innerHTML = shown.map((it, i) => `${it.group !== last ? `<div class="pal-g">${(last = it.group)}</div>` : ''}<div class="pal-i ${i === idx ? 'on' : ''}" role="option" data-i="${i}"><span>${it.ic || '•'}</span><div><b>${esc(it.label)}</b>${it.sub ? `<small>${esc(it.sub)}</small>` : ''}</div></div>`).join('') || '<div class="hint" style="padding:14px">Nothing found.</div>';
+    $('.pal-i.on', list)?.scrollIntoView({ block: 'nearest' });
+  }
+  const run = (i) => { const it = shown[i]; if (!it) return; close(); setTimeout(it.fn, 20); };
+  const find = debounce(async () => { const q = input.value.trim(); if (q.length < 2) { contacts = []; draw(); return; } try { contacts = (await api('/contacts?limit=6&q=' + encodeURIComponent(q))).rows; } catch { contacts = []; } draw(); }, 200);
+  const onKey = (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); idx = Math.min(shown.length - 1, idx + 1); draw(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); idx = Math.max(0, idx - 1); draw(); }
+    else if (e.key === 'Enter') { e.preventDefault(); run(idx); }
   };
-  $('#rp-set').onclick = () => {
-    const m = modal(`<h2>Notes &amp; branding</h2>
-      <div class="field"><label>Your name or agency <span class="hint">(shown as “Prepared by” on every client’s report)</span></label><input id="rs-agency" value="${esc(rs.agency)}" maxlength="80" placeholder="e.g. Jay Digital"></div>
-      <div class="field"><label>Your logo address <span class="hint">(optional, must start with https://)</span></label><input id="rs-logo" value="${esc(rs.logo)}" placeholder="https://yoursite.com/logo.png"></div>
-      <div class="field"><label>Note to ${esc(rs.client)} <span class="hint">(optional — a few sentences in your own words, shown at the top of their report)</span></label><textarea id="rs-note" rows="5" maxlength="2000" placeholder="e.g. A strong month: the October newsletter was our best yet. Next month we’ll test a new subject-line style.">${esc(rs.note)}</textarea></div>
-      <div class="row"><button class="primary" id="rs-go">Save</button><button id="rs-x">Cancel</button></div>`);
-    $('#rs-x', m.el).onclick = m.close;
-    $('#rs-go', m.el).onclick = guard(async () => { await api('/report/settings', 'PUT', { agency: $('#rs-agency', m.el).value, logo: $('#rs-logo', m.el).value, note: $('#rs-note', m.el).value }); m.close(); toast('Saved'); route(); });
-  };
-  $('#rp-share').onclick = guard(async () => {
-    const cur = await api('/report/settings');
-    const draw = (link) => {
-      const local = /localhost|127\.0\.0\.1/.test(link.url);
-      m.el.innerHTML = `<h2>Share with ${esc(rs.client)}</h2>
-        <p>Give your client a private link to this report. They don’t need a password, they can only <b>view</b> totals (never their contacts’ email addresses), and they can pick the period themselves. You can switch the link off at any time.</p>
-        ${link.enabled ? `<div class="field"><label>Private report link</label><div class="row"><input id="sh-url" readonly value="${esc(link.url)}" style="flex:1;min-width:220px"><button class="primary" id="sh-copy">Copy</button><a class="btn" href="${esc(link.url)}" target="_blank" rel="noopener">Open</a></div></div>
-          ${local ? '<p class="hint" style="color:var(--warn)">⚠ This link only works on this computer for now. Once MailPilot is online at a public address, set it in Settings → Public web address, and the link will work for your client.</p>' : ''}
-          <div class="row"><button id="sh-renew">Make a new link</button><button class="danger" id="sh-off">Turn off link</button><button id="sh-x">Close</button></div><p class="hint">“Make a new link” stops the old one working.</p>`
-        : '<div class="row"><button class="primary" id="sh-on">Create private link</button><button id="sh-x">Close</button></div>'}`;
-      $('#sh-x', m.el).onclick = m.close;
-      $('#sh-copy', m.el)?.addEventListener('click', () => { navigator.clipboard?.writeText(link.url); toast('Link copied'); });
-      $('#sh-on', m.el)?.addEventListener('click', guard(async () => draw(await api('/report/link', 'POST', { action: 'create' }))));
-      $('#sh-renew', m.el)?.addEventListener('click', guard(async () => { if (confirm('The old link will stop working. Continue?')) draw(await api('/report/link', 'POST', { action: 'renew' })); }));
-      $('#sh-off', m.el)?.addEventListener('click', guard(async () => { if (confirm('Turn off the link? Anyone using it will lose access.')) draw(await api('/report/link', 'POST', { action: 'revoke' })); }));
-    };
-    const m = modal(''); draw(cur.link);
-  });
-  await load();
-};
+  document.addEventListener('keydown', onKey, true);
+  input.oninput = () => { idx = 0; draw(); find(); };
+  list.onclick = (e) => { const el = e.target.closest('[data-i]'); if (el) run(+el.dataset.i); };
+  back.addEventListener('mousedown', (e) => { if (e.target === back) close(); });
+  draw(); input.focus();
+}
+document.addEventListener('keydown', (e) => {
+  const typing = /^(input|textarea|select)$/i.test(e.target.tagName) || e.target.isContentEditable;
+  if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') || (e.key === '/' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey)) { e.preventDefault(); openPalette(); }
+});
+
+// ---------- keep campaign drafts safe: autosave ----------
+window.__campDirty = null; window.__campFlush = null;
+for (const ev of ['input', 'change']) main.addEventListener(ev, (e) => { if (window.__campDirty && !e.target.matches('#test-to, input[type=file], #ap-url, #ex-file')) window.__campDirty(); }, true);
+window.addEventListener('beforeunload', (e) => { if (window.__campPending) { e.preventDefault(); e.returnValue = ''; } });
 
 let navToken = 0; // bumps on every navigation so late/background work can tell the user has moved on
 async function route() {
+  try { window.__campFlush?.(); } catch {}
+  try { window.__autoFlush?.(); } catch {}
+  window.__autoFlush = null;
+  window.__campDirty = null; window.__campFlush = null; window.__campPending = false;
   clearTimers();
+  try { window.__viewCleanup?.(); } catch {}
+  window.__viewCleanup = null;
   const my = ++navToken;
   const [, name = 'dashboard', ...rest] = location.hash.slice(1).split('/');
-  $$('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.id === (name === 'campaign' ? 'campaigns' : name === 'automation' ? 'automations' : name)));
+  $$('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.id === (name === 'campaign' ? 'campaigns' : name === 'automation' ? 'automations' : name === 'form' ? 'forms' : name === 'client' ? 'clients' : name)));
   const v = views[name] || views.dashboard;
   main.innerHTML = '<p class="sub">Loading…</p>';
   try { await loadRefs(); if (my !== navToken) return; await v(...rest); } catch (e) { if (my === navToken) main.innerHTML = `<div class="card"><h2>Something went wrong</h2><p>${esc(e.message)}</p></div>`; }
@@ -370,47 +488,8 @@ window.addEventListener('hashchange', route);
 const go = (h) => { location.hash = h; };
 
 // Dashboard
-views.dashboard = async () => {
-  const d = await api('/dashboard');
-  const steps = [
-    [d.accounts > 0, 'Connect a sending account', '#/settings', 'Use your Gmail/Outlook/any SMTP — or create a free “Test sink” to practise without sending anything real.'],
-    [d.contacts > 0, 'Add your contacts', '#/contacts', 'Paste emails or import a CSV file.'],
-    [d.campaigns > 0, 'Write your first campaign', '#/campaigns', 'HTML or plain text, with a live preview as you type.'],
-  ];
-  main.innerHTML = `<h1>Welcome to MailPilot</h1><p class="sub">Free bulk email — campaigns, automations and a built-in inbox. Everything runs on your computer.</p>
-  <div class="grid" style="margin-bottom:18px">
-    <div class="stat"><b>${d.contacts}</b><span>Subscribed contacts</span></div>
-    <div class="stat"><b>${d.sent30}</b><span>Emails sent (30 days)</span></div>
-    <div class="stat"><b>${pct(d.openRate * d.sent30, d.sent30)}</b><span>Open rate</span></div>
-    <div class="stat"><b>${pct(d.clickRate * d.sent30, d.sent30)}</b><span>Click rate</span></div>
-    <div class="stat"><b>${d.queued}</b><span>Waiting to send</span></div>
-  </div>
-  ${steps.every((s) => s[0]) ? '' : `<div class="card"><h2>Get started in 3 steps</h2><ul class="check-list" style="list-style:none;padding:0">${steps.map(([ok, t, href, why]) => `<li>${ok ? '✅' : '⬜'} <a href="${href}"><b>${t}</b></a><div class="hint" style="margin-left:26px">${why}</div></li>`).join('')}</ul></div>`}
-  <div class="row"><button class="primary" id="d-new">＋ New campaign</button><button id="d-quick">✉ Send one quick email</button></div>`;
-  $('#d-new').onclick = () => go('#/campaign/new');
-  $('#d-quick').onclick = () => composeModal();
-};
-
 // Campaigns list
-views.campaigns = async (quiet) => {
-  const my = navToken, y = window.scrollY;
-  const rows = await api('/campaigns');
-  if (my !== navToken || location.hash !== '#/campaigns') return; // user already went elsewhere
-  main.innerHTML = `<div class="row between"><div><h1>Campaigns</h1><p class="sub">Bulk emails you send to a list of contacts.</p></div><button class="primary" id="c-new">＋ New campaign</button></div>
-  ${rows.length ? `<table><tr><th>Name</th><th>Status</th><th>Sent</th><th>Opens</th><th>Clicks</th><th>When</th><th>Actions</th></tr>${rows.map((c) => `<tr class="click" data-id="${c.id}" data-st="${c.status}"><td><b>${esc(c.name)}</b>${c.approval && c.approval !== 'none' ? ` <span class="badge appr-${c.approval}">${{ pending: '⏳ awaiting approval', approved: '✅ approved', changes: '✎ changes requested', stale: '⚠ edited since approval' }[c.approval]}${c.approval_new ? ' · NEW' : ''}</span>` : ''}<div class="hint">${esc(c.subject)}</div></td><td><span class="badge ${c.status}">${c.status}</span></td><td>${c.stats.sent}/${c.stats.total || '–'}</td><td>${pct(c.stats.opens, c.stats.sent)}</td><td>${pct(c.stats.clicks, c.stats.sent)}</td><td>${dt(c.sent_at || c.scheduled_at || c.created_at)}</td><td style="white-space:nowrap"><button class="small" data-a="analyze" title="Analyze">📊</button> <button class="small" data-a="edit" title="Edit">✏️</button> <button class="small" data-a="dup" title="Duplicate">⧉</button> <button class="small danger" data-a="del" title="Delete">🗑</button></td></tr>`).join('')}</table>` : '<div class="card empty">No campaigns yet. Create your first one!</div>'}`;
-  $('#c-new').onclick = () => go('#/campaign/new');
-  $$('tr.click').forEach((tr) => tr.onclick = () => go(['draft', 'scheduled'].includes(tr.dataset.st) ? `#/campaign/edit/${tr.dataset.id}` : `#/campaign/${tr.dataset.id}`));
-  $$('[data-a]').forEach((b) => b.onclick = guard(async (e) => {
-    e.stopPropagation();
-    const id = +b.closest('tr').dataset.id, row = rows.find((r) => r.id === id), act = b.dataset.a;
-    if (act === 'analyze') go(`#/campaign/${id}/analysis`);
-    else if (act === 'edit') { if (['draft', 'scheduled'].includes(row.status)) go('#/campaign/edit/' + id); else lockedEditModal(await api('/campaigns/' + id)); }
-    else if (act === 'dup') await dupCampaign(id);
-    else if (act === 'del') await delCampaign(id, row.name);
-  }));
-  if (quiet === true) window.scrollTo(0, y);
-  else if (rows.some((r) => r.status === 'sending')) every(() => views.campaigns(true).catch(() => {}), 5000);
-};
+initCampaigns({ $, $$, esc, toast, guard, api, modal, main, go, dt, pct, every, nav: () => navToken, debounce, dupCampaign, campToTemplate, lockedEditModal, views, store });
 
 // Campaign editor (3 steps)
 views.campaign = async (a, b) => {
@@ -425,16 +504,32 @@ views.campaign = async (a, b) => {
     return;
   }
   const id = a === 'edit' ? b : null;
-  let c = id ? await api('/campaigns/' + id) : { name: '', account_id: cache.accounts[0]?.id || '', subject: '', subject_b: '', preheader: '', mode: 'html', html: '', text: '', audience: { lists: [] }, track_opens: 1, track_clicks: 1 };
+  const df = id ? null : await api('/defaults').catch(() => ({}));
+  let c = id ? await api('/campaigns/' + id) : { name: '', account_id: (df.account_id && cache.accounts.some((x) => x.id === df.account_id) ? df.account_id : cache.accounts[0]?.id) || '', subject: '', subject_b: '', preheader: '', mode: 'html', html: '', text: '', audience: { lists: [] }, track_opens: df.track_opens ?? 1, track_clicks: df.track_clicks ?? 1, utm_on: df.utm_on ? 1 : 0, utm_source: df.utm_source || '', utm_medium: df.utm_medium || '', reply_mode: df.reply_mode || '', reply_to: df.reply_to || '' };
   c.audience ||= { lists: [] }; c.audience.lists ||= [];
   let step = 1, cid = id, editor = null;
   const save = async () => {
     if (!c.name.trim()) c.name = c.subject || 'Untitled campaign';
-    if (cid) await api('/campaigns/' + cid, 'PUT', c); else cid = (await api('/campaigns', 'POST', c)).id;
+    if (cid) await api('/campaigns/' + cid, 'PUT', c); else { cid = (await api('/campaigns', 'POST', c)).id; if (/#\/campaign\/new/.test(location.hash)) history.replaceState(null, '', '#/campaign/edit/' + cid); }
   };
+  // ---- autosave: changes are kept a couple of seconds after you stop typing, and when you leave the page
+  let dirty = false, statusText = '';
+  const status = (t, bad) => { statusText = t; const el = $('#cs-status'); if (el) { el.textContent = t; el.style.color = bad ? 'var(--err)' : ''; } };
+  const worthSaving = () => !!(cid || (c.subject || '').trim() || (c.html || '').trim() || (c.text || '').trim() || (c.name || '').trim());
+  const doSave = async () => {
+    if (!dirty || !worthSaving()) return;
+    dirty = false; window.__campPending = false; status('Saving…');
+    try { await save(); status('Saved ✓ ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })); }
+    catch (e) { dirty = true; window.__campPending = true; status('Not saved yet: ' + e.message, true); }
+  };
+  const autosave = debounce(doSave, 2000);
+  window.__campDirty = () => { dirty = true; window.__campPending = true; status('Unsaved changes…'); autosave(); };
+  window.__campFlush = () => { if (dirty) doSave(); };
   const render = () => {
-    main.innerHTML = `<div class="row between"><div><h1>${cid ? 'Edit campaign' : 'New campaign'}</h1></div><div class="row">${cid ? '<button id="cs-dup">⧉ Duplicate</button><button class="danger" id="cs-del">🗑 Delete</button>' : ''}<button id="cs-save">Save draft</button></div></div>
-    <div class="steps">${['1 · Who & from', '2 · Write & preview', '3 · Review & send'].map((t, i) => `<button data-s="${i + 1}" class="${step === i + 1 ? 'on' : ''}">${t}</button>`).join('')}</div><div id="step"></div>`;
+    main.innerHTML = `<div class="row between"><div><a class="hint" href="#/campaigns" id="cs-back">← All campaigns</a><input id="cs-title" class="h1-edit" maxlength="120" value="${esc(c.name)}" placeholder="${cid ? 'Untitled campaign' : 'Name your campaign'}" aria-label="Campaign name (click to rename)" title="Click to rename"><div class="hint" id="cs-status" aria-live="polite">${esc(statusText)}</div></div><div class="row">${cid ? '<button id="cs-dup">⧉ Duplicate</button><button class="danger" id="cs-del">🗑 Delete</button>' : ''}<button id="cs-save">Save draft</button></div></div>
+    <div class="steps">${['1 · Who & from', '2 · Write & preview', '3 · Review & send'].map((t, i) => `<button data-s="${i + 1}" class="${step === i + 1 ? 'on' : ''} ${[!!(c.account_id && (c.audience.all || (c.audience.lists || []).length || (c.audience.segments || []).length)), !!(c.subject && ((c.html || '').trim() || (c.text || '').trim())), false][i] ? 'done' : ''}">${t}</button>`).join('')}</div><div id="step"></div>`;
+    $('#cs-title').oninput = (e) => { c.name = e.target.value; window.__campDirty?.(); };
+    $('#cs-title').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } };
     $('#cs-save').onclick = guard(async () => { await save(); toast('Draft saved'); });
     $('#cs-dup')?.addEventListener('click', guard(async () => { await save(); await dupCampaign(cid); }));
     $('#cs-del')?.addEventListener('click', guard(() => delCampaign(cid, c.name || 'this campaign', () => go('#/campaigns'))));
@@ -442,20 +537,18 @@ views.campaign = async (a, b) => {
     [stepSetup, stepWrite, stepSend][step - 1]($('#step'));
   };
   function stepSetup(el) {
-    el.innerHTML = `<div class="card"><div class="two"><div class="field"><label>Campaign name <span class="hint">(only you see this)</span></label><input id="f-name" value="${esc(c.name)}" placeholder="e.g. November newsletter"></div>
-      <div class="field"><label>Send from</label><select id="f-acc">${cache.accounts.length ? cache.accounts.map((a) => `<option value="${a.id}" ${a.id == c.account_id ? 'selected' : ''}>${esc(a.name)} — ${esc(a.from_email || 'test sink')}</option>`).join('') : '<option value="">No accounts yet</option>'}</select>
+    el.innerHTML = `<div class="card"><div class="two"><div class="field"><label>Send from</label><select id="f-acc">${cache.accounts.length ? cache.accounts.map((a) => `<option value="${a.id}" ${a.id == c.account_id ? 'selected' : ''}>${esc(a.name)} — ${esc(a.from_email || 'test sink')}</option>`).join('') : '<option value="">No accounts yet</option>'}</select>
       ${cache.accounts.length ? '' : '<div class="hint"><a href="#/settings">Add a sending account in Settings first.</a></div>'}</div></div></div>
     <div class="card"><h2>Who should receive it?</h2>
       ${cache.lists.length ? `<div class="chips" id="f-lists">${cache.lists.map((l) => `<span class="chip ${c.audience.lists.includes(l.id) ? 'on' : ''}" data-id="${l.id}">${esc(l.name)} (${l.subscribed})</span>`).join('')}</div>` : '<p>You have no lists yet. <a href="#/contacts">Import contacts</a> first.</p>'}
-      ${cache.segments.length ? `<div class="hint" style="margin-top:12px">Or smart segments (people matching rules, e.g. “opened recently”):</div><div class="chips" id="f-segs">${cache.segments.map((g) => `<span class="chip ${(c.audience.segments || []).includes(g.id) ? 'on' : ''}" data-id="${g.id}">${esc(g.name)} (${g.count})</span>`).join('')}</div>` : ''}
-      ${cache.lists.length || cache.segments.length ? `<details style="margin-top:12px" ${(c.audience.excludeLists || []).length || (c.audience.excludeSegments || []).length ? 'open' : ''}><summary class="hint">Exclude people…</summary><div class="chips" id="f-ex" style="margin-top:6px">${cache.lists.map((l) => `<span class="chip ${(c.audience.excludeLists || []).includes(l.id) ? 'on' : ''}" data-k="excludeLists" data-id="${l.id}">not in ${esc(l.name)}</span>`).join('')}${cache.segments.map((g) => `<span class="chip ${(c.audience.excludeSegments || []).includes(g.id) ? 'on' : ''}" data-k="excludeSegments" data-id="${g.id}">not ${esc(g.name)}</span>`).join('')}</div></details>` : ''}
+      ${cache.segments.length ? `<div class="hint" style="margin-top:12px">Or segments (contacts matching rules, e.g. “opened recently”):</div><div class="chips" id="f-segs">${cache.segments.map((g) => `<span class="chip ${(c.audience.segments || []).includes(g.id) ? 'on' : ''}" data-id="${g.id}">${esc(g.name)} (${g.count})</span>`).join('')}</div>` : ''}
+      ${cache.lists.length || cache.segments.length ? `<details style="margin-top:12px" ${(c.audience.excludeLists || []).length || (c.audience.excludeSegments || []).length ? 'open' : ''}><summary class="hint">Exclude contacts…</summary><div class="chips" id="f-ex" style="margin-top:6px">${cache.lists.map((l) => `<span class="chip ${(c.audience.excludeLists || []).includes(l.id) ? 'on' : ''}" data-k="excludeLists" data-id="${l.id}">not in ${esc(l.name)}</span>`).join('')}${cache.segments.map((g) => `<span class="chip ${(c.audience.excludeSegments || []).includes(g.id) ? 'on' : ''}" data-k="excludeSegments" data-id="${g.id}">not ${esc(g.name)}</span>`).join('')}</div></details>` : ''}
       <label style="margin-top:14px"><input type="checkbox" id="f-all" ${c.audience.all ? 'checked' : ''}> Or send to <b>all</b> subscribed contacts</label>
       <div class="field" style="margin-top:12px"><label>Only contacts with these tags <span class="hint">(optional, comma-separated)</span></label><input id="f-tags" value="${esc((c.audience.tags || []).join(', '))}"></div>
       <div id="f-count" class="hint"></div></div>
     <button class="primary" id="next">Next: write the email →</button>`;
     const count = debounce(guard(async () => { const r = await api('/audience/count', 'POST', c.audience); $('#f-count', el).innerHTML = `<b>${r.count}</b> subscribed contact(s) will receive this. Unsubscribed and bounced contacts are always skipped.`; }), 200);
     count();
-    $('#f-name', el).oninput = (e) => c.name = e.target.value;
     $('#f-acc', el).onchange = (e) => c.account_id = +e.target.value;
     $('#f-lists', el)?.addEventListener('click', (e) => { const id = +e.target.dataset.id; if (!id) return; const s = new Set(c.audience.lists); s.has(id) ? s.delete(id) : s.add(id); c.audience.lists = [...s]; e.target.classList.toggle('on'); count(); });
     const toggleIn = (key) => (e) => { const id = +e.target.dataset.id; if (!id) return; const k = e.target.dataset.k || key; const s = new Set(c.audience[k] || []); s.has(id) ? s.delete(id) : s.add(id); c.audience[k] = [...s]; e.target.classList.toggle('on'); count(); };
@@ -468,41 +561,58 @@ views.campaign = async (a, b) => {
   function stepWrite(el) {
     el.innerHTML = `<div class="row" style="margin-bottom:12px"><button id="tpl">🧩 Start from a template</button><button id="stpl">💾 Save as template</button></div><div id="ed"></div>
     <div class="row" style="margin-top:16px"><button id="back">← Back</button><button class="primary" id="next">Next: review & send →</button></div>`;
-    editor = createEditor($('#ed', el), c, { ab: true, getAccountId: () => c.account_id });
+    editor = createEditor($('#ed', el), c, { chooser: true, ab: true, frame: true, getAccountId: () => c.account_id, onChange: () => window.__campDirty?.() });
     $('#tpl', el).onclick = templatePicker(c, editor);
-    $('#stpl', el).onclick = guard(async () => { const name = prompt('Template name?', c.name || c.subject); if (name) { await api('/templates', 'POST', { name, mode: c.mode, subject: c.subject, html: c.html, text: c.text }); toast('Saved to Templates'); } });
+    $('#stpl', el).onclick = guard(async () => { await save(); await campToTemplate({ ...c, id: cid }); });
     $('#back', el).onclick = () => { step = 1; render(); };
     $('#next', el).onclick = guard(async () => { await save(); step = 3; render(); });
   }
   async function stepSend(el) {
-    const prev = await api('/preview', 'POST', { mode: c.mode, subject: c.subject, subject_b: c.subject_b, preheader: c.preheader, html: c.html, text: c.text, account_id: c.account_id });
+    const nAtt = cid ? (await api(`/attachments?scope=campaign&owner_id=${cid}`).catch(() => [])).length : 0;
+    const prev = await api('/preview', 'POST', { mode: c.mode, subject: c.subject, subject_b: c.subject_b, preheader: c.preheader, html: c.html, text: c.text, show_header: c.show_header ?? undefined, show_footer: c.show_footer ?? undefined, account_id: c.account_id, attachments: nAtt, name: c.name, utm_on: c.utm_on, utm_source: c.utm_source, utm_medium: c.utm_medium, utm_campaign: c.utm_campaign });
     const cnt = (await api('/audience/count', 'POST', c.audience)).count;
     const acc = cache.accounts.find((a) => a.id == c.account_id);
     const ap0 = cid ? await api(`/campaigns/${cid}/approval`) : null;
     const needAppr = !!ap0?.required && ap0.state !== 'approved';
     const blocking = prev.warnings.some((w) => w.level === 'error') || !cnt || !acc || needAppr;
-    el.innerHTML = `<div class="card" id="appr"></div><div class="two"><div class="card"><h2>Checklist</h2><ul class="check-list" style="list-style:none;padding:0">
+    const num = (n) => Number(n || 0).toLocaleString();
+    const nine = (d) => { const x = new Date(); x.setDate(x.getDate() + d); x.setHours(9, 0, 0, 0); return x; };
+    const monday = (() => { const x = new Date(); x.setDate(x.getDate() + ((8 - x.getDay()) % 7 || 7)); x.setHours(9, 0, 0, 0); return x; })();
+    const localIso = (x) => new Date(x.getTime() - x.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    const picks = [['In 1 hour', new Date(Date.now() + 3600000)], ['Tomorrow 9:00', nine(1)], ['Monday 9:00', monday]];
+    const reqAppr = !!ap0?.required;
+    el.innerHTML = `${reqAppr ? '<div class="card" id="appr"></div>' : ''}
+      <div class="card send-sum"><h2>Ready to send?</h2><div class="sum-grid">
+        <div><span class="hint">To</span><b>${cnt ? `${num(cnt)} ${cnt === 1 ? 'recipient' : 'recipients'}` : '<span style="color:var(--err)">nobody yet</span>'}</b> <a href="#" data-goto="1">Change</a></div>
+        <div><span class="hint">From</span><b>${esc(acc?.name || 'no account chosen')}</b>${acc?.from_email ? ` <span class="hint">${esc(acc.from_email)}</span>` : ''} <a href="#" data-goto="1">Change</a></div>
+        <div><span class="hint">Subject</span><b>${c.subject ? esc(c.subject) : '<span style="color:var(--err)">none yet</span>'}</b> <a href="#" data-goto="2">Edit</a></div>
+        <div><span class="hint">Format</span><b>${c.mode === 'text' ? '✍ Plain text' : '🧱 HTML email'}</b>${c.subject_b ? ' · A/B subject test' : ''} <a href="#" data-goto="2">Edit</a></div></div></div>
+      <div class="two"><div>
+        <div class="card"><h2>Checklist</h2><ul class="check-list" style="list-style:none;padding:0">
         <li>${acc ? '✅' : '✖'} Sending from <b>${esc(acc?.name || 'nobody')}</b></li>
         <li>${cnt ? '✅' : '✖'} <b>${cnt}</b> recipient(s)</li>
-        <li>✅ Format: <b>${c.mode === 'text' ? 'Plain text' : 'HTML'}</b>${c.subject_b ? ' · A/B subject test on' : ''}</li>
         ${prev.warnings.map((w) => `<li>${w.level === 'ok' ? '✅' : w.level === 'error' ? '✖' : '⚠️'} ${esc(w.msg)}</li>`).join('')}
         <li>✅ Unsubscribe link ${/unsubscribe_url/.test(c.html + c.text) ? 'included' : 'added automatically'}</li>
-        <li>${{ good: '✅', review: '⚠️', poor: '❌' }[prev.spam.label]} Spam risk: <b>${{ good: 'Low', review: 'Medium', poor: 'High' }[prev.spam.label]}</b> (${prev.spam.score} points)${prev.spam.rules.map((r) => `<div class="hint" style="margin-left:22px">+${r.points} ${esc(r.why)} ${esc(r.fix)}</div>`).join('')}</li></ul>
-        <div class="row" style="margin:6px 0 10px"><button class="small" id="lk">🔎 Check my links against blocklists</button></div><div id="lk-res" class="hint"></div>
-        <label><input type="checkbox" id="t-o" ${c.track_opens ? 'checked' : ''}> Track opens</label>
-        <label><input type="checkbox" id="t-c" ${c.track_clicks ? 'checked' : ''}> Track link clicks</label>
-        <div class="hint">Tracking only works for recipients if your <a href="#/settings">public address</a> is reachable from the internet.</div></div>
-      <div class="card"><h2>Send a test first</h2><div class="field"><input id="test-to" placeholder="you@example.com" value="${esc(store.get('testTo', ''))}"><div class="hint">Separate several addresses with commas.</div></div><button id="test">Send test email</button>
-        <hr style="border:0;border-top:1px solid var(--line);margin:18px 0"><h2>Smart sending</h2>
-        ${c.subject_b ? `<label><input type="checkbox" id="ab-auto" ${c.ab_auto ? 'checked' : ''}> <b>Auto-pick the winning subject.</b> Send A and B to a small test group, then send the better one to everyone else.</label>
-        <div class="row" id="ab-opts" style="margin:6px 0 10px 24px;${c.ab_auto ? '' : 'display:none'}">Test group <select id="ab-pct" style="width:auto">${[10, 20, 30, 50].map((v) => `<option ${v == (c.ab_pct || 20) ? 'selected' : ''} value="${v}">${v}%</option>`).join('')}</select> · decide after <select id="ab-hrs" style="width:auto">${[1, 2, 4, 8, 24].map((v) => `<option ${v == (c.ab_hours || 4) ? 'selected' : ''} value="${v}">${v} hour${v > 1 ? 's' : ''}</option>`).join('')}</select><span class="hint">Needs open tracking to be reachable; if no data, subject A wins.</span></div>` : '<div class="hint">Tip: add a “Subject B” in the editor to unlock automatic A/B testing.</div>'}
-        <label style="margin-top:8px"><input type="checkbox" id="opt" ${c.send_optimized ? 'checked' : ''}> <b>Send at each person's best time.</b> Emails go out at the hour each person usually opens, within the next 24 hours.</label>
-        <div class="hint" id="opt-info" style="margin-left:24px"></div>
-        <hr style="border:0;border-top:1px solid var(--line);margin:18px 0"><h2>When?</h2>
+        <li>${{ good: '✅', review: '⚠️', poor: '❌' }[prev.spam.label]} Spam score: <b>${{ good: 'Low', review: 'Medium', poor: 'High' }[prev.spam.label]}</b> (${prev.spam.score} points)${prev.spam.rules.map((r) => `<div class="hint" style="margin-left:22px">+${r.points} ${esc(r.why)} ${esc(r.fix)}</div>`).join('')}</li></ul>
+          <div class="row" style="margin:6px 0 10px"><button class="small" id="lk">🔎 Check my links against blocklists</button>${c.mode === 'html' ? '<button class="small" id="im">🖼 Check my pictures</button>' : ''}</div><div id="im-res" class="hint"></div><div id="lk-res" class="hint"></div></div>
+        <div class="card"><h2>Send a test first</h2><div class="field"><input id="test-to" placeholder="you@example.com" value="${esc(store.get('testTo', ''))}"><div class="hint">Separate several addresses with commas.</div></div><button id="test">Send test email</button></div></div>
+      <div class="card send-when"><h2>When should it go?</h2>
         <label><input type="radio" name="when" value="now" checked> Send now</label><label><input type="radio" name="when" value="later"> Schedule for later</label>
-        <input type="datetime-local" id="when-at" style="margin:6px 0 14px" disabled>
-        <div class="row"><button id="back">← Back</button><button class="primary" id="go" ${blocking ? 'disabled' : ''}>${needAppr ? 'Waiting for client approval' : `Send to ${cnt} ${cnt === 1 ? 'person' : 'people'}`}</button></div>
-        <div class="hint">Pace: ${acc ? `${acc.per_minute}/minute${acc.effective_cap ? `, max ${acc.effective_cap}/day today${acc.warmup ? ' (warm-up)' : ''}` : ''}` : ''}${acc?.effective_cap && cnt > acc.effective_cap ? `. <b>This will take several days</b> — it continues automatically while MailPilot is open.` : ''} (change in Settings). Keep MailPilot open until the campaign finishes.</div></div></div>`;
+        <div class="chips" id="when-pick" style="margin:8px 0">${picks.map(([l, d], i) => `<span class="chip" data-p="${i}">${l}</span>`).join('')}</div>
+        <input type="datetime-local" id="when-at" style="margin:0 0 4px" disabled><div class="hint" style="margin-bottom:14px">Your local time (${esc(Intl.DateTimeFormat().resolvedOptions().timeZone)})</div>
+        <div class="row"><button id="back">← Back</button><button class="primary big" id="go" ${blocking ? 'disabled' : ''}>${needAppr ? 'Waiting for client approval' : `Send to ${num(cnt)} ${cnt === 1 ? 'recipient' : 'recipients'}`}</button></div>
+        <div class="hint">Pace: ${acc ? `${acc.per_minute}/minute${acc.effective_cap ? `, max ${acc.effective_cap}/day today${acc.warmup ? ' (warm-up)' : ''}` : ''}` : ''}${acc?.effective_cap && cnt > acc.effective_cap ? `. <b>This will take several days</b> — it continues automatically while MailPilot is open.` : ''} (change in Settings). Keep MailPilot open until the campaign finishes.</div></div></div>
+      <details class="card more" id="more"><summary><b>More options</b> <span class="hint">smart sending · tracking · attachments · replies${reqAppr ? '' : ' · client approval'}</span></summary><div style="margin-top:14px">
+        <h3 class="mh">Smart sending</h3>${c.subject_b ? `<label><input type="checkbox" id="ab-auto" ${c.ab_auto ? 'checked' : ''}> <b>Auto-pick the winning subject.</b> Send A and B to a small test group, then send the better one to everyone else.</label>
+        <div class="row" id="ab-opts" style="margin:6px 0 10px 24px;${c.ab_auto ? '' : 'display:none'}">Test group <select id="ab-pct" style="width:auto">${[10, 20, 30, 50].map((v) => `<option ${v == (c.ab_pct || 20) ? 'selected' : ''} value="${v}">${v}%</option>`).join('')}</select> · decide after <select id="ab-hrs" style="width:auto">${[1, 2, 4, 8, 24].map((v) => `<option ${v == (c.ab_hours || 4) ? 'selected' : ''} value="${v}">${v} hour${v > 1 ? 's' : ''}</option>`).join('')}</select><span class="hint">Needs open tracking to be reachable; if no data, subject A wins.</span></div>` : '<div class="hint">Tip: add a “Subject B” in the editor to unlock automatic A/B testing.</div>'}
+        <label style="margin-top:8px"><input type="checkbox" id="opt" ${c.send_optimized ? 'checked' : ''}> <b>Send time optimization.</b> Each contact gets the email at the hour they usually open, within the next 24 hours.</label>
+        <div class="hint" id="opt-info" style="margin-left:24px"></div>
+        <h3 class="mh">Tracking</h3><label ${c.mode === 'text' ? 'hidden' : ''}><input type="checkbox" id="t-o" ${c.track_opens ? 'checked' : ''}> Track opens</label>
+        <label><input type="checkbox" id="t-c" ${c.track_clicks ? 'checked' : ''}> Track link clicks</label>
+        <div class="hint">Tracking only works for recipients if your <a href="#/settings">public address</a> is reachable from the internet.</div>
+        <hr><div id="extras"></div><hr><div id="replies"></div>${reqAppr ? '' : '<hr><div id="appr"></div>'}</div></details>`;
+    $$('[data-goto]', el).forEach((a) => a.onclick = guard(async (e) => { e.preventDefault(); await save().catch(() => {}); step = +a.dataset.goto; render(); }));
+    $('#when-pick', el).onclick = (e) => { const d = picks[+e.target.dataset.p]?.[1]; if (!d) return; $('[name=when][value=later]', el).checked = true; $('#when-at', el).disabled = false; $('#when-at', el).value = localIso(d); };
     const drawApproval = (info) => {
       const box = $('#appr', el);
       const st = info.state, last = info.rounds[0], who = esc(info.client || 'your client');
@@ -532,7 +642,55 @@ views.campaign = async (a, b) => {
       $('#ap-off', box)?.addEventListener('click', guard(async () => { if (confirm('Stop requiring approval? The client link will stop working and you will be able to send without it.')) { await api(`/campaigns/${cid}/approval`, 'POST', { action: 'off' }); again(); } }));
       if (info.rounds.some((r) => r.by_client && !r.seen)) api(`/campaigns/${cid}/approval/seen`, 'POST').then(() => loadClients()).catch(() => {});
     };
+    const drawExtras = async () => {
+      const box = $('#extras', el), files = cid ? await api(`/attachments?scope=campaign&owner_id=${cid}`).catch(() => []) : [];
+      const slug = (v) => String(v || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      box.innerHTML = `<div class="two"><div><h2>Attachments</h2>
+        ${files.map((f) => `<div class="row between attrow"><span>📎 ${esc(f.name)} <span class="hint">${fileKb(f.size)}</span></span><span><a class="btn small" href="/api/attachments/${f.id}/download?ws=${WS}" title="Download">⬇</a> <button class="small ghost danger" data-fdel="${f.id}" title="Remove">✕</button></span></div>`).join('') || '<p class="hint">No files attached. You can attach a PDF, a price list…</p>'}
+        <input type="file" id="ex-file" multiple style="margin-top:8px"><div class="hint" id="ex-msg">Up to 10 MB per file, 20 MB in total. Programs (.exe, .js…) cannot be attached.${files.length ? ' <b>Heads up:</b> emails with attachments are filtered more often, so for a big list it is better to link to the file.' : ''}</div></div>
+        <div><h2>Tag my links for website analytics</h2><label><input type="checkbox" id="ut-on" ${c.utm_on ? 'checked' : ''}> <b>Add UTM tags to every link</b></label>
+          <div id="ut-f" style="${c.utm_on ? '' : 'display:none'}"><div class="three"><div class="field"><label>Source</label><input id="ut-s" value="${esc(c.utm_source)}" placeholder="newsletter"></div><div class="field"><label>Medium</label><input id="ut-m" value="${esc(c.utm_medium)}" placeholder="email"></div><div class="field"><label>Campaign</label><input id="ut-c" value="${esc(c.utm_campaign)}" placeholder="${esc(slug(c.name) || 'campaign-name')}"></div></div></div>
+          <div class="hint">Your client’s Google Analytics then shows which visitors came from this email. Links that already have tags are left alone, and the unsubscribe link is never changed.</div></div></div>`;
+      $$('[data-fdel]', box).forEach((b) => b.onclick = guard(async () => { await api('/attachments/' + b.dataset.fdel, 'DELETE'); stepSend(el); }));
+      $('#ex-file', box).onchange = guard(async (e) => {
+        const msg = $('#ex-msg', box); msg.textContent = 'Uploading…';
+        await save();
+        try { for (const f of [...e.target.files]) await api('/attachments', 'POST', { scope: 'campaign', owner_id: cid, name: f.name, type: f.type, data: await readFile(f) }); stepSend(el); }
+        catch (err) { msg.innerHTML = `<b style="color:var(--err)">${esc(err.message)}</b>`; e.target.value = ''; }
+      });
+      $('#ut-on', box).onchange = (e) => { c.utm_on = +e.target.checked; $('#ut-f', box).style.display = e.target.checked ? '' : 'none'; };
+      for (const [id, k] of [['ut-s', 'utm_source'], ['ut-m', 'utm_medium'], ['ut-c', 'utm_campaign']]) $('#' + id, box).oninput = (e) => { c[k] = e.target.value; };
+    };
+    const drawReplies = () => {
+      const box = $('#replies', el);
+      const paint = () => { box.innerHTML = `<h2>Replies</h2><p class="hint" style="margin-top:-6px">When someone presses “Reply” on this email…</p>${replyBox(c.reply_mode, c.reply_to, 'rp')}`; wire(); };
+      const wire = () => {
+        $$('input[name="rp"]', box).forEach((r) => r.onchange = () => { c.reply_mode = r.value; c.reply_to = ''; paint(); });
+        $('#rp-to', box).oninput = (e) => { c.reply_to = e.target.value; };
+      };
+      paint();
+    };
+    drawReplies();
+    drawExtras();
     if (ap0) drawApproval(ap0); else $('#appr', el).innerHTML = '<h2>Client approval</h2><p class="hint">Save the campaign first (press <b>Next</b> on the previous step).</p>';
+    const imgCheck = async () => {
+      const box = $('#im-res', el); if (!box) return;
+      box.textContent = 'Checking your pictures…';
+      const r = await api('/images/check', 'POST', { html: c.html });
+      if (!r.count) { box.innerHTML = 'No pictures in this email.'; return; }
+      const row = (l, m, extra = '') => `<div>${l === 'error' ? '❌' : l === 'warn' ? '⚠️' : '✅'} ${extra}${esc(m)}</div>`;
+      const bad = r.items.filter((i) => i.level !== 'ok');
+      box.innerHTML = `<b>${r.ok ? (r.warn ? '⚠️' : '✅') : '❌'} ${r.count} picture${r.count === 1 ? '' : 's'}: ${r.ok ? (r.warn ? 'will show, with tips below' : 'all should show for your readers') : r.bad + ' will probably show as broken'}</b>`
+        + r.global.map((g) => row(g.level, g.msg)).join('') + bad.map((i) => row(i.level, i.msg, `<code>${esc(i.src)}</code><br>`)).join('')
+        + (r.fixable ? `<div class="row" style="margin-top:6px"><button class="small primary" id="im-fix">Fix automatically (${r.fixable})</button><span class="hint">Copies the pictures onto your server so they load the same everywhere.</span></div>` : '')
+        + '<div class="hint" style="margin-top:6px">Some mail apps hide pictures until the reader taps “show images”. That is the reader’s setting, which no sender can change. Alt text and a clear first line cover that case.</div>';
+      $('#im-fix', box)?.addEventListener('click', guard(async () => {
+        const f = await api('/images/fix', 'POST', { html: c.html }); c.html = f.html; await save();
+        toast(`${f.fixed} picture${f.fixed === 1 ? '' : 's'} fixed` + (f.failed.length ? `, ${f.failed.length} could not be` : '')); await imgCheck();
+      }));
+    };
+    $('#im', el)?.addEventListener('click', guard(imgCheck));
+    if (c.mode === 'html' && /<img/i.test(c.html || '')) imgCheck().catch(() => { $('#im-res', el).textContent = ''; });
     $('#lk', el).onclick = guard(async () => {
       await save(); $('#lk-res', el).textContent = 'Checking…';
       const r = await api(`/campaigns/${cid}/check-links`, 'POST');
@@ -550,13 +708,13 @@ views.campaign = async (a, b) => {
     $('#t-c', el).onchange = (e) => c.track_clicks = +e.target.checked;
     $$('[name=when]', el).forEach((r) => r.onchange = () => { $('#when-at', el).disabled = r.value !== 'later' || !r.checked; });
     $('#back', el).onclick = () => { step = 2; render(); };
-    $('#test', el).onclick = guard(async () => { store.set('testTo', $('#test-to', el).value); await save(); const r = await api('/send-test', 'POST', { account_id: c.account_id, to: $('#test-to', el).value, mode: c.mode, subject: c.subject, subject_b: c.subject_b, preheader: c.preheader, html: c.html, text: c.text }); toast(`Test sent to ${r.sent} address(es)`); });
+    $('#test', el).onclick = guard(async () => { store.set('testTo', $('#test-to', el).value); await save(); const r = await api('/send-test', 'POST', { campaign_id: cid, account_id: c.account_id, to: $('#test-to', el).value, show_header: c.show_header ?? undefined, show_footer: c.show_footer ?? undefined, mode: c.mode, subject: c.subject, subject_b: c.subject_b, preheader: c.preheader, html: c.html, text: c.text }); toast(`Test sent to ${r.sent} address(es)`); });
     $('#go', el).onclick = guard(async () => {
       await save();
       const later = $('[name=when]:checked', el).value === 'later';
       const at = later ? new Date($('#when-at', el).value).getTime() : null;
       if (later && !(at > Date.now())) throw new Error('Pick a date and time in the future.');
-      if (!confirm(later ? `Schedule this email to ${cnt} people for ${dt(at)}?` : `Send this email to ${cnt} people now? This can't be undone.`)) return;
+      if (!confirm(later ? `Schedule this email to ${cnt} recipients for ${dt(at)}?` : `Send this email to ${cnt} recipients now? This can't be undone.`)) return;
       await api(`/campaigns/${cid}/send`, 'POST', { scheduled_at: at });
       toast(later ? 'Scheduled' : 'Sending started'); go('#/campaign/' + cid);
     });
@@ -568,6 +726,12 @@ views.campaign = async (a, b) => {
 async function dupCampaign(id) {
   const r = await api(`/campaigns/${id}/duplicate`, 'POST');
   toast('Copy created — it is a draft you can edit'); go('#/campaign/edit/' + r.id);
+}
+async function campToTemplate(c) {
+  const name = await ask({ title: 'Save as template', label: 'Template name', value: c.name || c.subject || '', ok: 'Save template', max: 80, help: 'Keeps the subject, preview text and the whole email, ready to reuse for any client. Find it under Templates › My templates.' });
+  if (!name) return;
+  const r = await api(`/campaigns/${c.id}/to-template`, 'POST', { name });
+  toast(`Saved “${r.name}” to Templates`);
 }
 async function delCampaign(id, name, after) {
   if (!confirm(`Delete “${name}” and its report? This cannot be undone.`)) return;
@@ -588,7 +752,7 @@ function campaignHeader(c, tab) {
   return `<div class="row between"><div><h1>${esc(c.name)}</h1><p class="sub">${esc(c.subject)} · <span class="badge ${c.status}">${c.status}</span> ${c.scheduled_at && c.status === 'scheduled' ? 'for ' + dt(c.scheduled_at) : ''}</p></div>
     <div class="row">${c.status === 'sending' ? '<button id="r-pause">⏸ Pause</button>' : ''}${c.status === 'paused' ? '<button class="primary" id="r-resume">▶ Resume</button>' : ''}${live ? '<button class="danger" id="r-cancel">Cancel</button>' : ''}
       <button id="r-edit">✏️ Edit</button><button id="r-dup">⧉ Duplicate</button>
-      <select id="r-more" style="width:auto"><option value="">More actions…</option><option value="template">💾 Copy content to a template</option><option value="export">⬇ Export recipients (CSV)</option><option value="fu:non-openers">📤 Follow up: people who did not open</option><option value="fu:non-clickers">📤 Follow up: people who did not click</option><option value="fu:openers-no-click">📤 Follow up: opened but did not click</option></select>
+      <select id="r-more" style="width:auto"><option value="">More actions…</option><option value="template">💾 Save as template</option><option value="export">⬇ Export recipients (CSV)</option><option value="fu:non-openers">📤 Resend to non-openers</option><option value="fu:non-clickers">📤 Resend to non-clickers</option><option value="fu:openers-no-click">📤 Resend to openers who did not click</option></select>
       <button class="danger" id="r-del">🗑 Delete</button></div></div>
     <div class="steps"><button data-tab="overview" class="${tab === 'overview' ? 'on' : ''}">Overview</button><button data-tab="analysis" class="${tab === 'analysis' ? 'on' : ''}">📊 Analysis</button></div>`;
 }
@@ -605,8 +769,8 @@ function bindCampaignActions(c) {
   $('#r-more').onchange = guard(async (e) => {
     const v = e.target.value; e.target.value = '';
     if (v === 'export') location.href = `/api/campaigns/${id}/export?ws=${WS}`;
-    else if (v === 'template') { const name = prompt('Template name?', c.name); if (name) { await api('/templates', 'POST', { name, mode: c.mode, subject: c.subject, html: c.html, text: c.text }); toast('Saved to Templates'); } }
-    else if (v.startsWith('fu:')) { const r = await api(`/campaigns/${id}/follow-up`, 'POST', { kind: v.slice(3) }); toast(`Draft created for ${r.count} people`); go('#/campaign/edit/' + r.id); }
+    else if (v === 'template') await campToTemplate(c);
+    else if (v.startsWith('fu:')) { const r = await api(`/campaigns/${id}/follow-up`, 'POST', { kind: v.slice(3) }); toast(`Draft created for ${r.count} contacts`); go('#/campaign/edit/' + r.id); }
   });
 }
 
@@ -642,7 +806,7 @@ async function analysisView(id, quiet) {
       <div class="stat"><b>${fmtPct(r.click)}</b><span>Click rate (${s.clicks})</span></div><div class="stat"><b>${fmtPct(r.ctor)}</b><span>Click-to-open rate</span></div>
       <div class="stat"><b>${fmtPct(r.unsub)}</b><span>Unsubscribed (${s.unsubs})</span></div><div class="stat"><b>${fmtPct(r.bounce)}</b><span>Bounced (${s.bounced})</span></div></div>
     <div class="card"><h2>What this tells you</h2><ul style="margin:0;padding-left:20px">${a.insights.map((t) => `<li style="margin:4px 0">${esc(t)}</li>`).join('')}</ul>
-      ${s.sent && s.opens < s.sent ? `<p style="margin:12px 0 0"><button class="small" id="an-fu">📤 Follow up with the ${s.sent - s.opens} who haven't opened</button></p>` : ''}</div>
+      ${s.sent && s.opens < s.sent ? `<p style="margin:12px 0 0"><button class="small" id="an-fu">📤 Resend to the ${s.sent - s.opens} non-openers</button></p>` : ''}</div>
     <div class="card"><h2>Funnel</h2>${bar('Delivered', s.sent, s.sent, 'var(--muted)')}${bar('Opened', s.opens, s.sent, 'var(--brand)')}${bar('Clicked', s.clicks, s.sent, 'var(--ok)')}${bar('Unsubscribed', s.unsubs, s.sent, 'var(--err)')}</div>
     ${a.timeline.length ? `<div class="card"><h2>Opens and clicks over time</h2>${timelineSvg(a.timeline, a.bucket)}</div>
     <div class="card"><h2>When people open (time of day)</h2>${barsSvg(hourItems, { label: 'First opens by hour of day', labelEvery: 3 })}<div class="hint">Your computer's time zone.${a.medianMin !== null ? ` Median time to first open: ${a.medianMin < 60 ? Math.max(1, Math.round(a.medianMin)) + ' min' : (a.medianMin / 60).toFixed(1) + ' h'}.` : ''} Apple Mail can pre-load images, which makes some opens look instant.</div></div>` : '<div class="card empty">No opens or clicks recorded yet.</div>'}
@@ -651,7 +815,7 @@ async function analysisView(id, quiet) {
     ${a.engaged.length ? `<div class="card"><h2>Most engaged</h2><table><tr><th>Email</th><th>Opens</th><th>Clicks</th></tr>${a.engaged.map((e) => `<tr><td>${esc(e.email)}</td><td>${e.opens}</td><td>${e.clicks}</td></tr>`).join('')}</table></div>` : '<div></div>'}</div>
     ${a.problems.length ? `<div class="card"><h2>Delivery problems</h2><table><tr><th>Type</th><th>Reason</th><th>Count</th></tr>${a.problems.map((p) => `<tr><td><span class="badge ${p.status}">${p.status}</span></td><td class="hint">${esc(p.reason)}</td><td>${p.n}</td></tr>`).join('')}</table></div>` : ''}`;
   bindCampaignActions(c);
-  $('#an-fu')?.addEventListener('click', guard(async () => { const r = await api(`/campaigns/${id}/follow-up`, 'POST', { kind: 'non-openers' }); toast(`Draft created for ${r.count} people`); go('#/campaign/edit/' + r.id); }));
+  $('#an-fu')?.addEventListener('click', guard(async () => { const r = await api(`/campaigns/${id}/follow-up`, 'POST', { kind: 'non-openers' }); toast(`Draft created for ${r.count} contacts`); go('#/campaign/edit/' + r.id); }));
   if (quiet) window.scrollTo(0, y);
   return c.status;
 }
@@ -664,7 +828,7 @@ async function reportView(id, quiet) {
   if (my !== navToken || location.hash !== '#/campaign/' + id) return null; // user moved to another page: do not draw over it
   const s = c.stats, done = s.total - s.queued;
   main.innerHTML = `${campaignHeader(c, 'overview')}
-    ${c.ab_auto && c.subject_b ? `<div class="card">🧪 <b>A/B test:</b> ${c.ab_winner ? `Subject <b>${c.ab_winner}</b> won and was sent to everyone else (“${esc(c.ab_winner === 'B' ? c.subject_b : c.subject)}”).` : s.held ? `Testing on a small group. ${s.held} people are waiting for the winner${c.ab_decide_at ? ` — decision at ${dt(c.ab_decide_at)}` : ' (the clock starts once the test group has been sent)'}.` : 'Test finished.'}</div>` : ''}
+    ${c.ab_auto && c.subject_b ? `<div class="card">🧪 <b>A/B test:</b> ${c.ab_winner ? `Subject <b>${c.ab_winner}</b> won and was sent to everyone else (“${esc(c.ab_winner === 'B' ? c.subject_b : c.subject)}”).` : s.held ? `Testing on a small group. ${s.held} contacts are waiting for the winner${c.ab_decide_at ? ` — decision at ${dt(c.ab_decide_at)}` : ' (the clock starts once the test group has been sent)'}.` : 'Test finished.'}</div>` : ''}
     ${c.pause_reason && c.pause_reason !== 'override' ? `<div class="card" style="border-color:var(--err)"><b>⚠ ${esc(c.pause_reason)}</b></div>` : ''}
     ${['sending', 'paused'].includes(c.status) ? `<div class="card"><div class="row between"><b>${done} of ${s.total} processed</b><span class="hint">${s.queued} waiting</span></div><div class="progress"><i style="width:${s.total ? (done / s.total) * 100 : 0}%"></i></div></div>` : ''}
     <div class="grid" style="margin-bottom:16px"><div class="stat"><b>${s.sent}</b><span>Delivered to server</span></div><div class="stat"><b>${pct(s.opens, s.sent)}</b><span>Opened (${s.opens})</span></div><div class="stat"><b>${pct(s.clicks, s.sent)}</b><span>Clicked (${s.clicks})</span></div><div class="stat"><b>${s.unsubs}</b><span>Unsubscribed</span></div><div class="stat"><b>${s.failed + s.bounced}</b><span>Failed / bounced${s.complaints ? ` · ${s.complaints} spam complaint(s)` : ''}</span></div></div>
@@ -677,47 +841,7 @@ async function reportView(id, quiet) {
 }
 
 // Contacts
-views.contacts = async () => {
-  const f = { q: '', list: '', status: '', page: 1 };
-  const draw = async () => {
-    const qs = new URLSearchParams({ ...f, limit: 50 });
-    const [{ total, rows }] = [await api('/contacts?' + qs)];
-    await loadRefs();
-    $('#c-body').innerHTML = rows.length ? `<table><tr><th><input type="checkbox" id="c-all"></th><th>Email</th><th>Name</th><th>Lists</th><th>Tags</th><th>Status</th><th></th></tr>${rows.map((r) => `<tr><td><input type="checkbox" class="sel" value="${r.id}"></td><td>${esc(r.email)}</td><td>${esc(r.first_name + ' ' + r.last_name)}</td><td>${r.list_ids.map((i) => esc(cache.lists.find((l) => l.id === i)?.name || '')).join(', ')}</td><td>${esc(r.tags)}</td><td><span class="badge ${r.status}">${r.status}</span>${r.verify && r.verify !== 'ok' ? ` <span class="badge ${r.verify === 'invalid' ? 'failed' : 'warn'}" title="${esc(r.verify_note)}">${r.verify}</span>` : ''}</td><td><button class="small ghost" data-edit="${r.id}">Edit</button></td></tr>`).join('')}</table>
-      <div class="row between" style="margin-top:10px"><span class="hint">${total} contact(s)</span><span class="row"><button class="small" id="pv" ${f.page <= 1 ? 'disabled' : ''}>← Prev</button><span class="hint">Page ${f.page}</span><button class="small" id="nx" ${f.page * 50 >= total ? 'disabled' : ''}>Next →</button></span></div>` : '<div class="card empty">No contacts found.</div>';
-    $('#c-all')?.addEventListener('change', (e) => $$('.sel').forEach((c) => c.checked = e.target.checked));
-    $('#pv')?.addEventListener('click', () => { f.page--; draw(); }); $('#nx')?.addEventListener('click', () => { f.page++; draw(); });
-    $$('[data-edit]').forEach((b) => b.onclick = () => editContact(rows.find((r) => r.id == b.dataset.edit)));
-    $('#c-lists').innerHTML = cache.lists.map((l) => `<span class="chip ${f.list == l.id ? 'on' : ''}" data-id="${l.id}">${esc(l.name)} · ${l.subscribed}</span>`).join('') || '<span class="hint">No lists yet — import contacts to create one.</span>';
-  };
-  main.innerHTML = `<div class="row between"><div><h1>Contacts</h1><p class="sub">People you can email. Unsubscribes are handled automatically.</p></div>
-    <div class="row"><button id="c-add">＋ Add contact</button><button class="primary" id="c-imp">⬆ Import</button><a class="btn" id="c-exp" href="/api/contacts/export?ws=${WS}">⬇ Export</a></div></div>
-    <div class="card"><div class="row between"><div class="chips" id="c-lists"></div><button class="small" id="c-newlist">＋ New list</button></div></div>
-    <div class="card"><div class="row between"><div><b>Smart segments</b> <span class="hint">— groups that update themselves from what people do</span><div class="chips" id="c-segs" style="margin-top:6px">${cache.segments.map((g) => `<span class="chip" data-id="${g.id}">${esc(g.name)} · ${g.count}</span>`).join('') || '<span class="hint">None yet — e.g. “opened in the last 30 days”, “never clicked”.</span>'}</div></div><button class="small" id="c-newseg">＋ New segment</button></div></div>
-    <div class="row" style="margin-bottom:12px"><input id="c-q" placeholder="Search email, name or tag…" style="max-width:320px"><select id="c-st" style="width:auto"><option value="">All statuses</option><option>subscribed</option><option>unsubscribed</option><option>bounced</option></select><span class="grow"></span>
-      <select id="c-bulk" style="width:auto"><option value="">With selected…</option><option value="addList">Add to list…</option><option value="removeList">Remove from list…</option><option value="unsubscribe">Mark unsubscribed</option><option value="resubscribe">Mark subscribed</option><option value="delete">Delete</option></select></div>
-    <div id="c-body"></div>`;
-  $('#c-q').oninput = debounce((e) => { f.q = e.target.value; f.page = 1; draw(); }, 250);
-  $('#c-st').onchange = (e) => { f.status = e.target.value; f.page = 1; draw(); };
-  $('#c-lists').onclick = (e) => { const id = e.target.dataset.id; if (id) { f.list = f.list == id ? '' : id; f.page = 1; draw(); } };
-  $('#c-add').onclick = () => editContact(null);
-  $('#c-newseg').onclick = () => segmentModal(null);
-  $('#c-segs').onclick = (e) => { const id = +e.target.dataset.id; if (id) segmentModal(cache.segments.find((g) => g.id === id)); };
-  $('#c-imp').onclick = importModal;
-  $('#c-exp').onclick = (e) => { e.preventDefault(); location.href = '/api/contacts/export?' + new URLSearchParams({ q: f.q, list: f.list, status: f.status, ws: WS }); };
-  $('#c-newlist').onclick = guard(async () => { const name = prompt('List name?'); if (name) { await api('/lists', 'POST', { name }); draw(); } });
-  $('#c-bulk').onchange = guard(async (e) => {
-    const action = e.target.value; e.target.value = ''; if (!action) return;
-    const ids = $$('.sel:checked').map((c) => +c.value); if (!ids.length) return toast('Tick some contacts first', true);
-    let listId;
-    if (action === 'addList' || action === 'removeList') {
-      listId = +(prompt('Type the list number:\n' + cache.lists.map((l) => `${l.id} = ${l.name}`).join('\n')) || 0); if (!listId) return;
-    }
-    if (action === 'delete' && !confirm(`Delete ${ids.length} contact(s)? This cannot be undone.`)) return;
-    await api('/contacts/bulk', 'POST', { ids, action, listId }); toast('Done'); draw();
-  });
-  draw();
-};
+initContacts({ $, $$, esc, debounce, toast, guard, api, modal, main, cache, loadRefs, switchClient, editContact, importModal, segmentModal, views, store, ws: () => WS, clients: () => CLIENTS });
 
 
 const RULES = {
@@ -727,7 +851,7 @@ const RULES = {
   clicked_url: ['Clicked a link containing…', 'text'], opened_campaign: ['Opened campaign…', 'campaign'], not_opened_campaign: ['Received but did NOT open campaign…', 'campaign'],
   clicked_campaign: ['Clicked in campaign…', 'campaign'], not_clicked_campaign: ['Received but did NOT click campaign…', 'campaign'], received_campaign: ['Received campaign…', 'campaign'],
   tag: ['Has tag…', 'text'], no_tag: ['Does not have tag…', 'text'], in_list: ['Is in list…', 'list'], not_in_list: ['Is NOT in list…', 'list'],
-  field: ['A field…', 'field'], added_days: ['Was added in the last N days', 'days'], never_emailed: ['Has never been emailed', 'none'],
+  field: ['A field…', 'field'], added_days: ['Was added in the last N days', 'days'], never_emailed: ['Has never been emailed', 'none'], score_min: ['Engagement score is at least N (0 to 40)', 'n'],
 };
 async function segmentModal(seg) {
   const campaigns = (await api('/campaigns')).filter((c) => c.stats.sent > 0);
@@ -767,20 +891,36 @@ async function segmentModal(seg) {
 }
 
 function editContact(c) {
-  const m = modal(`<h2>${c ? 'Edit contact' : 'Add contact'}</h2><div class="two"><div class="field"><label>First name</label><input id="k-fn" value="${esc(c?.first_name)}"></div><div class="field"><label>Last name</label><input id="k-ln" value="${esc(c?.last_name)}"></div></div>
+  const m = modal(`<h2>${c ? esc(c.email) : 'Add contact'}</h2>${c && c.country ? `<div class="hint" style="margin:-6px 0 8px">📍 ${esc([c.city, c.region, c.country].filter(Boolean).join(', '))} <span class="hint">(where they last opened an email)</span></div>` : ''}${c ? '<div id="k-prof" class="hint" style="margin:-6px 0 12px">Loading…</div>' : ''}<div class="two"><div class="field"><label>First name</label><input id="k-fn" value="${esc(c?.first_name)}"></div><div class="field"><label>Last name</label><input id="k-ln" value="${esc(c?.last_name)}"></div></div>
     <div class="field"><label>Email</label><input id="k-em" value="${esc(c?.email)}" ${c ? 'disabled' : ''}></div><div class="field"><label>Tags <span class="hint">(comma-separated)</span></label><input id="k-tg" value="${esc(c?.tags)}"></div>
     <div class="field"><label>Extra fields <span class="hint">(one per line as <code>company=Acme</code> — use as {{company}})</span></label><textarea id="k-fl" rows="3">${esc(Object.entries(c?.fields || {}).map(([k, v]) => `${k}=${v}`).join('\n'))}</textarea></div>
     <div class="field"><label>Lists</label><div class="chips" id="k-ls">${cache.lists.map((l) => `<span class="chip ${c?.list_ids?.includes(l.id) ? 'on' : ''}" data-id="${l.id}">${esc(l.name)}</span>`).join('') || '<span class="hint">No lists</span>'}</div></div>
+    ${c ? `<div class="field"><label>Notes <span class="hint">(only you see these)</span></label><textarea id="k-nt" rows="3" placeholder="Anything worth remembering about this person…">${esc(c.notes)}</textarea></div>` : ''}
     ${c ? `<div class="field"><label>Status</label><select id="k-st">${['subscribed', 'unsubscribed', 'bounced'].map((s) => `<option ${c.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></div>` : ''}
-    <div class="row"><button class="primary" id="k-save">Save</button>${c ? '<button class="danger" id="k-del">Delete</button>' : ''}<button id="k-x">Cancel</button></div>`);
+    ${c ? '<div id="k-act"></div>' : ''}
+    <div class="row"><button class="primary" id="k-save">Save</button><button id="k-x">Cancel</button>${c ? '<span class="grow"></span><a class="btn" id="k-exp" href="#">⬇ Their data</a><button class="danger" id="k-del">Delete</button><button class="danger" id="k-erase">Erase…</button>' : ''}</div>`, { wide: !!c });
   $('#k-ls', m.el).onclick = (e) => e.target.dataset.id && e.target.classList.toggle('on');
   $('#k-x', m.el).onclick = m.close;
   $('#k-save', m.el).onclick = guard(async () => {
     const fields = Object.fromEntries($('#k-fl', m.el).value.split('\n').map((l) => l.split(/=(.*)/s).slice(0, 2)).filter(([k, v]) => k?.trim() && v !== undefined).map(([k, v]) => [k.trim().toLowerCase().replace(/\s+/g, '_'), v.trim()]));
     const body = { first_name: $('#k-fn', m.el).value, last_name: $('#k-ln', m.el).value, email: $('#k-em', m.el).value, tags: $('#k-tg', m.el).value, fields, list_ids: $$('#k-ls .on', m.el).map((e) => +e.dataset.id) };
+    if (c) body.notes = $('#k-nt', m.el).value;
     if (c) { body.status = $('#k-st', m.el).value; await api('/contacts/' + c.id, 'PUT', body); } else await api('/contacts', 'POST', body);
     m.close(); route();
   });
+  if (c) {
+    api(`/contacts/${c.id}/profile`).then((p) => {
+      const when = (t) => (t ? dt(t) : '–'), ico = { sent: '✉️', open: '👀', click: '🖱', unsub: '🚫', complaint: '⚠️', bounced: '↩️', failed: '❌', joined: '➕', queued: '⏳' };
+      $('#k-prof', m.el).innerHTML = `Engagement score <b>${p.stats.score}</b>/40 · ${p.stats.sent} emails received · ${p.stats.opens} opened and ${p.stats.clicks} clicked (last 90 days) · last opened ${when(p.stats.last_open)}`;
+      $('#k-act', m.el).innerHTML = `${p.automations.length ? `<div class="field"><label>In automations</label>${p.automations.map((a) => `<div class="hint">⚡ ${esc(a.name)} — ${a.status === 'active' ? 'in progress (step ' + (a.step_index + 1) + ')' : esc(a.ended_reason || a.status)}</div>`).join('')}</div>` : ''}
+        <div class="field"><label>Activity</label><div class="timeline">${p.timeline.map((x) => `<div class="tl"><span>${ico[x.kind] || '•'}</span><div>${esc(x.text)}<div class="hint">${when(x.t)}</div></div></div>`).join('') || '<span class="hint">Nothing yet.</span>'}</div></div>`;
+    }).catch(() => { $('#k-prof', m.el).textContent = ''; });
+    $('#k-exp', m.el).onclick = (e) => { e.preventDefault(); location.href = `/api/contacts/${c.id}/export?ws=${WS}`; };
+    $('#k-erase', m.el).onclick = guard(async () => {
+      if (!confirm(`Erase ${c.email} permanently?\n\nThis removes the contact and ALL their history (emails received, opens, clicks). It cannot be undone.\n\nTheir address stays on your do-not-email list so they cannot be added back by accident.`)) return;
+      const r = await api(`/contacts/${c.id}/erase`, 'POST', { keep_block: true }); m.close(); toast(`Erased (${r.removed.emails} emails and ${r.removed.events} activity records removed)`); route();
+    });
+  }
   if (c) $('#k-del', m.el).onclick = guard(async () => { if (confirm('Delete this contact?')) { await api('/contacts/bulk', 'POST', { ids: [c.id], action: 'delete' }); m.close(); route(); } });
 }
 
@@ -797,253 +937,218 @@ function importModal() {
   $('#i-file', m.el).onchange = async (e) => { const f = e.target.files[0]; if (f) $('#i-csv', m.el).value = await f.text(); };
   $('#i-go', m.el).onclick = guard(async () => {
     const r = await api('/contacts/import', 'POST', { csv: $('#i-csv', m.el).value, listId: $('#i-list', m.el).value || null, newListName: $('#i-new', m.el).value, tags: $('#i-tags', m.el).value });
-    $('#i-res', m.el).innerHTML = `<div class="card" style="margin-top:14px">✅ <b>${r.added}</b> added · <b>${r.updated}</b> updated · ${r.duplicates} duplicates in file · <b>${r.invalid}</b> invalid${r.invalidSamples.length ? ` (${r.invalidSamples.map(esc).join(', ')})` : ''}${r.skippedUnsubscribed ? ` · ${r.skippedUnsubscribed} previously unsubscribed (kept unsubscribed)` : ''}${r.suppressed ? ` · ${r.suppressed} on your suppression list (skipped)` : ''}</div>`;
+    $('#i-res', m.el).innerHTML = `<div class="card" style="margin-top:14px">✅ <b>${r.added}</b> added to <b>${esc((CLIENTS.find((c) => String(c.id) === WS) || {}).name || 'this client')}</b> ·<b>${r.updated}</b> updated · ${r.duplicates} duplicates in file · <b>${r.invalid}</b> invalid${r.invalidSamples.length ? ` (${r.invalidSamples.map(esc).join(', ')})` : ''}${r.skippedUnsubscribed ? ` · ${r.skippedUnsubscribed} previously unsubscribed (kept unsubscribed)` : ''}${r.suppressed ? ` · ${r.suppressed} on your suppression list (skipped)` : ''}</div>`;
     $('#i-go', m.el).textContent = 'Import more'; setTimeout(() => route(), 50);
   });
 }
 
-// Templates
-views.templates = async () => {
-  const list = await api('/templates');
-  main.innerHTML = `<div class="row between"><div><h1>Templates</h1><p class="sub">Reusable emails. Load them inside any campaign.</p></div><button class="primary" id="t-new">＋ New template</button></div>
-    ${list.length ? `<div class="grid">${list.map((t) => `<div class="stat"><b style="font-size:16px">${esc(t.name)}</b><span>${t.mode === 'text' ? 'Plain text' : 'HTML'} · ${esc(t.subject)}</span><div class="row" style="margin-top:10px"><button class="small" data-e="${t.id}">Edit</button><button class="small danger" data-d="${t.id}">Delete</button></div></div>`).join('')}</div>` : '<div class="card empty">You have no saved templates yet. Five starter layouts are available when you write a campaign.</div>'}`;
-  $('#t-new').onclick = () => templateModal({ name: '', mode: 'html', subject: '', html: '', text: '' });
-  $$('[data-e]').forEach((b) => b.onclick = () => templateModal(list.find((t) => t.id == b.dataset.e)));
-  $$('[data-d]').forEach((b) => b.onclick = guard(async () => { if (confirm('Delete template?')) { await api('/templates/' + b.dataset.d, 'DELETE'); route(); } }));
-};
-function templateModal(t) {
-  const m = modal(`<div class="field"><label>Template name</label><input id="tn" value="${esc(t.name)}"></div><div id="ed"></div><div class="row" style="margin-top:14px"><button class="primary" id="ts">Save template</button><button id="tl">🧩 Load starter</button><button id="tx">Cancel</button></div>`, { wide: true });
-  const ed = createEditor($('#ed', m.el), t);
-  $('#tx', m.el).onclick = m.close; $('#tl', m.el).onclick = templatePicker(t, ed);
-  $('#ts', m.el).onclick = guard(async () => { t.name = $('#tn', m.el).value; if (t.id) await api('/templates/' + t.id, 'PUT', t); else await api('/templates', 'POST', t); m.close(); route(); });
-}
-
 // Automations
-views.automations = async () => {
-  const list = await api('/automations');
-  main.innerHTML = `<div class="row between"><div><h1>Automations</h1><p class="sub">Drip emails that send themselves — e.g. a welcome series for everyone who joins a list.</p></div><button class="primary" id="a-new">＋ New automation</button></div>
-  ${list.length ? `<table><tr><th>Name</th><th>Trigger</th><th>Emails</th><th>People</th><th>Sent</th><th>Status</th></tr>${list.map((a) => `<tr class="click" data-id="${a.id}"><td><b>${esc(a.name)}</b></td><td>Joins “${esc(cache.lists.find((l) => l.id === a.trigger_list_id)?.name || '—')}”</td><td>${a.steps.length}</td><td>${a.enrolled}</td><td>${a.sent}</td><td><span class="badge ${a.active ? 'sending' : 'paused'}">${a.active ? 'active' : 'paused'}</span></td></tr>`).join('')}</table>` : '<div class="card empty">No automations yet.</div>'}`;
-  $('#a-new').onclick = guard(async () => { const r = await api('/automations', 'POST', { name: 'New welcome series', account_id: cache.accounts[0]?.id, steps: [] }); go('#/automation/' + r.id); });
-  $$('tr.click').forEach((tr) => tr.onclick = () => go('#/automation/' + tr.dataset.id));
-};
-views.automation = async (id) => {
-  const a = (await api('/automations')).find((x) => x.id == id);
+// ---------- Automations ----------
+const TRIGGER_NAMES = { list_join: 'Someone joins a list', tag_added: 'Someone gets a tag', link_click: 'Someone clicks a link', email_open: 'Someone opens a campaign email', date: 'A date on their profile arrives (birthday, renewal…)' };
+const STEP_INFO = { email: ['✉️', 'Send an email', 'brand'], wait: ['⏳', 'Wait', 'muted'], condition: ['🔀', 'If / else', 'warn'], tag: ['🏷', 'Add or remove tags', 'ok'], list: ['📋', 'Add or remove from a list', 'ok'], end: ['⏹', 'Stop here', 'err'] };
+const RULE_NAMES = { opened_previous: 'opened the previous email', clicked_previous: 'clicked a link in the previous email', opened_any: 'opened any email in this automation', clicked_any: 'clicked any link in this automation', has_tag: 'has the tag…', in_list: 'is on the list…', field_equals: 'has a profile detail equal to…', opened_days: 'opened any email in the last … days' };
+const OFFSETS = [[0, 'on the day'], [1, '1 day before'], [3, '3 days before'], [7, '7 days before'], [14, '2 weeks before'], [30, '30 days before'], [-1, '1 day after'], [-7, '7 days after']];
+const trigSummary = (t, camps, lists) => ({
+  list_join: () => `joins “${lists.find((l) => l.id === t.list_id)?.name || '?'}”`, tag_added: () => `gets the tag “${t.tag}”`,
+  link_click: () => `clicks ${t.url_contains ? `a link containing “${t.url_contains}”` : 'a link'}${t.campaign_id ? ` in “${camps.find((c) => c.id === t.campaign_id)?.name || '?'}”` : ''}`,
+  email_open: () => `opens ${t.campaign_id ? `“${camps.find((c) => c.id === t.campaign_id)?.name || '?'}”` : 'a campaign email'}`,
+  date: () => `${t.field || 'date'} ${OFFSETS.find((o) => o[0] === t.offset_days)?.[1] || 'arrives'}`,
+}[t.type]?.() || '');
+
+const classicAutomation = async (id) => {
+  const [all_, camps, stats] = await Promise.all([api('/automations'), api('/campaigns'), api(`/automations/${id}/stats`).catch(() => null)]);
+  const a = all_.find((x) => x.id == id);
   if (!a) return go('#/automations');
-  const render = () => {
-    main.innerHTML = `<div class="row between"><div><h1>${esc(a.name)}</h1></div><div class="row"><label style="margin:0"><input type="checkbox" id="a-act" ${a.active ? 'checked' : ''}> Active</label><button class="primary" id="a-save">Save</button><button class="danger" id="a-del">Delete</button></div></div>
-    <div class="card"><div class="two"><div class="field"><label>Name</label><input id="a-name" value="${esc(a.name)}"></div><div class="field"><label>Send from</label><select id="a-acc">${cache.accounts.map((x) => `<option value="${x.id}" ${x.id == a.account_id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div></div>
-      <div class="field"><label>Starts when a contact joins this list</label><select id="a-list"><option value="">— choose a list —</option>${cache.lists.map((l) => `<option value="${l.id}" ${l.id == a.trigger_list_id ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select>
-      <div class="hint">New contacts added or imported to this list are enrolled automatically while the automation is active. <a href="#" id="a-enr">Enroll people already on the list</a></div></div></div>
-    <h2>Emails in the sequence</h2>${a.steps.map((s, i) => `<div class="card"><div class="row between"><div><b>Email ${i + 1}:</b> ${esc(s.subject || '(no subject)')} <span class="badge">${s.mode === 'text' ? 'plain text' : 'HTML'}</span><div class="hint">Wait <input type="number" min="0" value="${s.delay_days || 0}" data-d="${i}" style="width:70px;display:inline-block;padding:3px 6px"> days <input type="number" min="0" max="23" value="${s.delay_hours || 0}" data-h="${i}" style="width:70px;display:inline-block;padding:3px 6px"> hours ${i === 0 ? 'after joining' : 'after the previous email'}</div></div><div class="row"><button class="small" data-e="${i}">Write / preview</button><button class="small danger" data-x="${i}">Remove</button></div></div></div>`).join('') || '<div class="card empty">No emails yet.</div>'}
-    <button id="a-add">＋ Add an email</button>`;
-    const pull = () => { a.name = $('#a-name').value; a.account_id = +$('#a-acc').value; a.trigger_list_id = +$('#a-list').value || null; a.active = $('#a-act').checked; };
-    $$('[data-d]').forEach((i) => i.oninput = () => a.steps[i.dataset.d].delay_days = +i.value);
-    $$('[data-h]').forEach((i) => i.oninput = () => a.steps[i.dataset.h].delay_hours = +i.value);
-    $('#a-add').onclick = () => { pull(); a.steps.push({ mode: 'html', subject: '', html: '', text: '', delay_days: a.steps.length ? 2 : 0, delay_hours: 0 }); stepModal(a.steps.length - 1); };
-    $$('[data-e]').forEach((b) => b.onclick = () => { pull(); stepModal(+b.dataset.e); });
-    $$('[data-x]').forEach((b) => b.onclick = () => { pull(); a.steps.splice(+b.dataset.x, 1); render(); });
-    const persist = async () => { pull(); await api('/automations/' + a.id, 'PUT', a); };
-    $('#a-save').onclick = guard(async () => { await persist(); toast('Saved'); });
-    $('#a-del').onclick = guard(async () => { if (confirm('Delete this automation?')) { await api('/automations/' + a.id, 'DELETE'); go('#/automations'); } });
-    $('#a-enr').onclick = guard(async (e) => { e.preventDefault(); await persist(); const r = await api(`/automations/${a.id}/enroll-existing`, 'POST'); toast(`${r.enrolled} people enrolled`); });
+  a.config.triggers ||= []; a.config.goals ||= [];
+  let st = stats;
+  const lists = cache.lists;
+  const listOpts = (sel, blank) => `${blank ? `<option value="">${blank}</option>` : ''}${lists.map((l) => `<option value="${l.id}" ${l.id == sel ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}`;
+  const campOpts = (sel) => `<option value="">Any campaign</option>${camps.map((c) => `<option value="${c.id}" ${c.id == sel ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}`;
+  const num = (v, key, i, ph) => `<input type="number" min="0" step="1" class="mini" data-k="${key}" data-i="${i}" value="${v ?? 0}" title="${ph}">`;
+  const isEnd = (s) => s.type === 'end';
+
+  // "go to" jumps must point forward; keep them valid when steps move or are removed
+  function remap(fn) {
+    a.steps.forEach((s) => { if (s.type === 'condition') for (const k of ['then', 'else']) if (s[k]?.do === 'goto') { const n = fn(Number(s[k].step)); if (n == null) s[k] = { do: 'continue' }; else s[k].step = n; } });
+  }
+  function fixJumps() {
+    let fixed = 0;
+    a.steps.forEach((s, i) => { if (s.type === 'condition') for (const k of ['then', 'else']) if (s[k]?.do === 'goto' && !(Number(s[k].step) > i && Number(s[k].step) < a.steps.length)) { s[k] = { do: 'continue' }; fixed++; } });
+    if (fixed) toast(`${fixed} “go to” jump pointed backwards, so it was changed to “continue”.`);
+  }
+
+  const actionSelect = (s, k, i) => {
+    const x = s[k] || { do: 'continue' };
+    const later = a.steps.map((t, j) => [j, t]).filter(([j]) => j > i);
+    return `<select data-act="${k}" data-i="${i}" class="auto"><option value="continue" ${x.do === 'continue' ? 'selected' : ''}>carry on with the next step</option><option value="end" ${x.do === 'end' ? 'selected' : ''}>stop here</option>${later.map(([j, t]) => `<option value="goto:${j}" ${x.do === 'goto' && Number(x.step) === j ? 'selected' : ''}>jump to step ${j + 1} (${STEP_INFO[t.type || 'email'][1].toLowerCase()})</option>`).join('')}</select>`;
   };
+  const ruleParams = (s, i) => {
+    const r = s.rule || {};
+    if (r.kind === 'has_tag') return `<input class="auto" data-r="tag" data-i="${i}" placeholder="tag" value="${esc(r.tag)}">`;
+    if (r.kind === 'in_list') return `<select class="auto" data-r="list_id" data-i="${i}">${listOpts(r.list_id, 'choose a list')}</select>`;
+    if (r.kind === 'field_equals') return `<input class="auto" data-r="field" data-i="${i}" placeholder="detail, e.g. City" value="${esc(r.field)}"> = <input class="auto" data-r="value" data-i="${i}" placeholder="value" value="${esc(r.value)}">`;
+    if (r.kind === 'opened_days') return `<input type="number" min="1" class="mini" data-r="days" data-i="${i}" value="${r.days || 7}"> days`;
+    return '';
+  };
+
+  const stepCard = (s, i) => {
+    const t = s.type || 'email', [ic, label, col] = STEP_INFO[t], sx = st?.steps?.[i];
+    let body = '';
+    if (t === 'email') body = `<div class="row">Wait ${num(s.delay_days, 'delay_days', i, 'days')} days ${num(s.delay_hours, 'delay_hours', i, 'hours')} hours, then send: <b>${esc(s.subject || '(no subject yet)')}</b> <span class="badge">${s.mode === 'text' ? 'plain text' : 'HTML'}</span> <button class="small" data-edit="${i}">✎ Write the email</button></div>
+      ${sx && (sx.sent || sx.waiting) ? `<div class="hint">${sx.sent} sent · ${pct(sx.opens, sx.sent)} opened · ${pct(sx.clicks, sx.sent)} clicked${sx.waiting ? ` · 👥 ${sx.waiting} waiting here` : ''}</div>` : ''}`;
+    else if (t === 'wait') body = `<div class="row">Wait ${num(s.delay_days, 'delay_days', i, 'days')} days ${num(s.delay_hours, 'delay_hours', i, 'hours')} hours before the next step.${sx?.waiting ? ` <span class="hint">👥 ${sx.waiting} waiting here</span>` : ''}</div><div class="hint">Tip: put a wait before an if/else, so contacts have time to open or click.</div>`;
+    else if (t === 'condition') body = `<div class="row">If the person <select class="auto" data-rule="${i}">${Object.entries(RULE_NAMES).map(([k, n]) => `<option value="${k}" ${s.rule?.kind === k ? 'selected' : ''}>${n}</option>`).join('')}</select> ${ruleParams(s, i)}</div>
+      <div class="row" style="margin-top:8px"><b>Yes →</b> ${actionSelect(s, 'then', i)}</div><div class="row" style="margin-top:6px"><b>No →</b> ${actionSelect(s, 'else', i)}</div>`;
+    else if (t === 'tag') body = `<div class="row">Add tags <input class="auto" data-tags="add" data-i="${i}" placeholder="vip, customer" value="${esc((s.add || []).join(', '))}"> remove tags <input class="auto" data-tags="remove" data-i="${i}" placeholder="lead" value="${esc((s.remove || []).join(', '))}"></div>`;
+    else if (t === 'list') body = `<div class="row">Add to <select class="auto" data-list="add" data-i="${i}">${listOpts(s.add, '— no change —')}</select> remove from <select class="auto" data-list="remove" data-i="${i}">${listOpts(s.remove, '— no change —')}</select></div>`;
+    else body = '<div class="hint">The automation ends here for this person. Use it at the end of a branch.</div>';
+    return `<div class="stepcard c-${col}"><div class="row between"><div class="row"><span class="step-num">${i + 1}</span><b>${ic} ${label}</b></div>
+      <div class="row"><button class="small ghost" data-up="${i}" ${i === 0 ? 'disabled' : ''} title="Move up">↑</button><button class="small ghost" data-down="${i}" ${i === a.steps.length - 1 ? 'disabled' : ''} title="Move down">↓</button><button class="small ghost danger" data-del="${i}" title="Remove">✕</button></div></div>${body}</div>`;
+  };
+
+  const trigRow = (t, i) => `<div class="trigrow"><b>${TRIGGER_NAMES[t.type]}</b>
+      ${t.type === 'list_join' ? `<select class="auto" data-t="list_id" data-i="${i}">${listOpts(t.list_id, '— choose a list —')}</select>` : ''}
+      ${t.type === 'tag_added' ? `<input class="auto" data-t="tag" data-i="${i}" placeholder="the tag, e.g. vip" value="${esc(t.tag)}">` : ''}
+      ${t.type === 'link_click' ? `<select class="auto" data-t="campaign_id" data-i="${i}">${campOpts(t.campaign_id)}</select> <input class="auto" data-t="url_contains" data-i="${i}" placeholder="link contains… (optional, e.g. pricing)" value="${esc(t.url_contains)}">` : ''}
+      ${t.type === 'email_open' ? `<select class="auto" data-t="campaign_id" data-i="${i}">${campOpts(t.campaign_id)}</select>` : ''}
+      ${t.type === 'date' ? `<input class="auto" data-t="field" data-i="${i}" placeholder="profile detail, e.g. Birthday" value="${esc(t.field)}"> <select class="auto" data-t="offset_days" data-i="${i}">${OFFSETS.map(([v, n]) => `<option value="${v}" ${v === t.offset_days ? 'selected' : ''}>${n}</option>`).join('')}</select> <select class="auto" data-t="repeat" data-i="${i}"><option value="yearly" ${t.repeat !== 'once' ? 'selected' : ''}>every year</option><option value="once" ${t.repeat === 'once' ? 'selected' : ''}>only that date</option></select>` : ''}
+      <button class="small ghost danger" data-tdel="${i}" title="Remove this trigger">✕</button></div>`;
+  const goalRow = (g, i) => `<div class="trigrow">${g.type === 'tag' ? `…they get the tag <input class="auto" data-g="tag" data-i="${i}" value="${esc(g.tag)}" placeholder="e.g. bought">` : g.type === 'list' ? `…they join <select class="auto" data-g="list_id" data-i="${i}">${listOpts(g.list_id, '— choose a list —')}</select>` : '…they click a link in this automation’s emails'} <button class="small ghost danger" data-gdel="${i}">✕</button></div>`;
+
+  const summary = () => st && st.enrolled ? `${st.enrolled} ${st.enrolled === 1 ? 'contact has' : 'contacts have'} entered · ${st.active} in progress · ${st.completed + st.stopped} finished${st.ended?.goal ? ` (${st.ended.goal} reached the goal)` : ''}${st.ended?.unsubscribed ? ` · ${st.ended.unsubscribed} unsubscribed` : ''}` : 'Nobody has entered yet.';
+
+  const render = () => {
+    const y = window.scrollY;
+    main.innerHTML = `<div class="row between"><div><h1>${esc(a.name)}</h1><p class="sub" id="a-sum">${summary()}</p></div>
+      <div class="row"><label style="margin:0"><input type="checkbox" id="a-act" ${a.active ? 'checked' : ''}> Active</label><button class="primary" id="a-save">Save</button><button class="danger" id="a-del">Delete</button></div></div>
+    <div class="card"><div class="two"><div class="field"><label>Name</label><input id="a-name" value="${esc(a.name)}"></div><div class="field"><label>Send from</label><select id="a-acc">${cache.accounts.map((x) => `<option value="${x.id}" ${x.id === a.account_id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div></div></div>
+    <div class="card"><h2>1 · Starts when…</h2>${a.config.triggers.map(trigRow).join('') || '<p class="hint">Choose what makes someone enter this automation.</p>'}
+      <div class="row" style="margin-top:8px"><select id="t-add" class="auto"><option value="">＋ Add a trigger…</option>${Object.entries(TRIGGER_NAMES).map(([k, n]) => `<option value="${k}">${n}</option>`).join('')}</select><button class="small" id="a-enr">Also add contacts who already match</button></div>
+      <label style="margin-top:10px"><input type="checkbox" id="a-re" ${a.config.reenroll ? 'checked' : ''}> Let the same person go through it again if it triggers again <span class="hint">(birthdays use this automatically)</span></label></div>
+    <div class="card"><h2>2 · What happens next</h2><div class="flow">${a.steps.map(stepCard).join('') || '<p class="hint">No steps yet. Add the first one below.</p>'}</div>
+      <div class="row" style="margin-top:12px">${Object.entries(STEP_INFO).map(([k, [ic, l]]) => `<button class="small" data-add="${k}">${ic} ${l}</button>`).join('')}</div></div>
+    <div class="card"><h2>3 · Stop early when… <span class="hint">(optional)</span></h2>${a.config.goals.map(goalRow).join('') || '<p class="hint">For example: stop the follow-ups once they buy. People who unsubscribe always stop.</p>'}
+      <div class="row" style="margin-top:8px"><select id="g-add" class="auto"><option value="">＋ Add a stop condition…</option><option value="tag">They get a tag</option><option value="list">They join a list</option><option value="click">They click a link in this automation</option></select></div></div>`;
+    window.scrollTo(0, y);
+    bind();
+  };
+
+  const pull = () => { a.name = $('#a-name').value; a.account_id = +$('#a-acc').value; a.active = $('#a-act').checked; a.config.reenroll = $('#a-re').checked; };
+  function bind() {
+    $$('input.mini').forEach((el) => el.oninput = () => { if (el.dataset.k) a.steps[el.dataset.i][el.dataset.k] = +el.value; else if (el.dataset.r) a.steps[el.dataset.i].rule[el.dataset.r] = +el.value; });
+    $$('[data-rule]').forEach((el) => el.onchange = () => { pull(); const s = a.steps[el.dataset.rule]; s.rule = { kind: el.value }; render(); });
+    $$('[data-r]:not(.mini)').forEach((el) => el.oninput = el.onchange = () => { const k = el.dataset.r; a.steps[el.dataset.i].rule[k] = k === 'list_id' ? +el.value || null : el.value; });
+    $$('[data-act]').forEach((el) => el.onchange = () => { const [d, n] = el.value.split(':'); a.steps[el.dataset.i][el.dataset.act] = d === 'goto' ? { do: 'goto', step: +n } : { do: d }; });
+    $$('[data-tags]').forEach((el) => el.oninput = () => { a.steps[el.dataset.i][el.dataset.tags] = el.value.split(',').map((x) => x.trim()).filter(Boolean); });
+    $$('[data-list]').forEach((el) => el.onchange = () => { a.steps[el.dataset.i][el.dataset.list] = +el.value || null; });
+    $$('[data-t]').forEach((el) => el.oninput = el.onchange = () => { const k = el.dataset.t; a.config.triggers[el.dataset.i][k] = ['list_id', 'campaign_id', 'offset_days'].includes(k) ? (el.value === '' ? null : +el.value) : el.value; });
+    $$('[data-g]').forEach((el) => el.oninput = el.onchange = () => { const k = el.dataset.g; a.config.goals[el.dataset.i][k] = k === 'list_id' ? +el.value || null : el.value; });
+    $$('[data-tdel]').forEach((b) => b.onclick = () => { pull(); a.config.triggers.splice(+b.dataset.tdel, 1); render(); });
+    $$('[data-gdel]').forEach((b) => b.onclick = () => { pull(); a.config.goals.splice(+b.dataset.gdel, 1); render(); });
+    $('#t-add').onchange = (e) => { pull(); const t = e.target.value; if (!t) return; a.config.triggers.push({ list_join: { type: t, list_id: null }, tag_added: { type: t, tag: '' }, link_click: { type: t, campaign_id: null, url_contains: '' }, email_open: { type: t, campaign_id: null }, date: { type: t, field: 'Birthday', offset_days: 0, repeat: 'yearly' } }[t]); render(); };
+    $('#g-add').onchange = (e) => { pull(); const t = e.target.value; if (!t) return; a.config.goals.push(t === 'tag' ? { type: 'tag', tag: '' } : t === 'list' ? { type: 'list', list_id: null } : { type: 'click' }); render(); };
+    $$('[data-add]').forEach((b) => b.onclick = () => {
+      pull(); const t = b.dataset.add;
+      a.steps.push({ email: { type: 'email', mode: 'html', subject: '', html: '', text: '', delay_days: a.steps.some((s) => (s.type || 'email') === 'email') ? 2 : 0, delay_hours: 0 }, wait: { type: 'wait', delay_days: 2, delay_hours: 0 }, condition: { type: 'condition', rule: { kind: 'opened_previous' }, then: { do: 'continue' }, else: { do: 'end' } }, tag: { type: 'tag', add: [], remove: [] }, list: { type: 'list', add: null, remove: null }, end: { type: 'end' } }[t]);
+      if (t === 'email') stepModal(a.steps.length - 1); else render();
+    });
+    $$('[data-edit]').forEach((b) => b.onclick = () => { pull(); stepModal(+b.dataset.edit); });
+    $$('[data-del]').forEach((b) => b.onclick = () => { pull(); const r = +b.dataset.del; a.steps.splice(r, 1); remap((o) => (o === r ? null : o > r ? o - 1 : o)); render(); });
+    const move = (i, j) => { pull(); [a.steps[i], a.steps[j]] = [a.steps[j], a.steps[i]]; remap((o) => (o === i ? j : o === j ? i : o)); fixJumps(); render(); };
+    $$('[data-up]').forEach((b) => b.onclick = () => move(+b.dataset.up, +b.dataset.up - 1));
+    $$('[data-down]').forEach((b) => b.onclick = () => move(+b.dataset.down, +b.dataset.down + 1));
+    const persist = async () => {
+      pull(); fixJumps();
+      if (a.active && !a.config.triggers.length) throw new Error('Choose what starts this automation before turning it on.');
+      if (a.active && !a.steps.length) throw new Error('Add at least one step before turning it on.');
+      await api('/automations/' + a.id, 'PUT', { name: a.name, account_id: a.account_id, steps: a.steps, config: a.config, active: a.active });
+      st = await api(`/automations/${a.id}/stats`).catch(() => st);
+    };
+    $('#a-save').onclick = guard(async () => { await persist(); toast('Saved'); render(); });
+    $('#a-del').onclick = guard(async () => { if (confirm('Delete this automation? People currently in it will stop.')) { await api('/automations/' + a.id, 'DELETE'); go('#/automations'); } });
+    $('#a-enr').onclick = guard(async () => { await persist(); const r = await api(`/automations/${a.id}/enroll-existing`, 'POST'); toast(`${r.enrolled} ${r.enrolled === 1 ? 'contact' : 'contacts'} added`); st = await api(`/automations/${a.id}/stats`); render(); });
+  }
+
   function stepModal(i) {
     const s = a.steps[i];
-    const m = modal(`<h2>Email ${i + 1}</h2><div id="ed"></div><div class="row" style="margin-top:14px"><button class="primary" id="sk">Done</button><button id="sl">🧩 Load starter</button></div>`, { wide: true });
+    const m = modal(`<h2>Email (step ${i + 1})</h2><div id="ed"></div><div class="field" style="margin-top:12px"><label>Replies</label><div id="s-rp"></div></div><div class="field" style="margin-top:12px"><label>Attachments</label><div id="s-att"></div><input type="file" id="s-file" multiple><div class="hint" id="s-msg">Sent with this email to everyone who reaches it. Up to 10 MB per file.</div></div><div class="row" style="margin-top:14px"><button class="primary" id="sk">Done</button><button id="sl">🧩 Load starter</button></div>`, { wide: true });
     const ed = createEditor($('#ed', m.el), s);
+    const drawAtt = async () => {
+      const all = await api(`/attachments?scope=automation&owner_id=${a.id}`).catch(() => []), mine = all.filter((f) => (s.attach_ids || []).includes(f.id));
+      $('#s-att', m.el).innerHTML = mine.map((f) => `<div class="row between attrow"><span>📎 ${esc(f.name)} <span class="hint">${fileKb(f.size)}</span></span><button class="small ghost danger" data-sdel="${f.id}">✕</button></div>`).join('') || '<span class="hint">No files attached to this email.</span>';
+      $$('[data-sdel]', m.el).forEach((b) => b.onclick = guard(async () => { await api('/attachments/' + b.dataset.sdel, 'DELETE'); s.attach_ids = (s.attach_ids || []).filter((x) => x !== +b.dataset.sdel); drawAtt(); }));
+    };
+    const paintRp = () => { $('#s-rp', m.el).innerHTML = replyBox(s.reply_mode, s.reply_to, 'srp'); $$('input[name="srp"]', m.el).forEach((r) => r.onchange = () => { s.reply_mode = r.value; s.reply_to = ''; paintRp(); }); $('#srp-to', m.el).oninput = (e) => { s.reply_to = e.target.value; }; };
+    paintRp();
+    drawAtt();
+    $('#s-file', m.el).onchange = guard(async (e) => {
+      const msg = $('#s-msg', m.el); msg.textContent = 'Uploading…';
+      try { for (const f of [...e.target.files]) { const r = await api('/attachments', 'POST', { scope: 'automation', owner_id: a.id, name: f.name, type: f.type, data: await readFile(f) }); s.attach_ids = [...(s.attach_ids || []), r.id]; } e.target.value = ''; msg.textContent = 'Added. Press Save on the automation to keep the changes.'; drawAtt(); }
+      catch (err) { msg.innerHTML = `<b style="color:var(--err)">${esc(err.message)}</b>`; e.target.value = ''; }
+    });
     $('#sl', m.el).onclick = templatePicker(s, ed); $('#sk', m.el).onclick = () => { m.close(); render(); };
   }
   render();
 };
 
-// Deliverability
-views.deliverability = async () => {
-  const o = await api('/deliverability/overview');
-  const domains = [...new Set(cache.accounts.map((a) => (a.from_email || '').split('@')[1]).filter((d) => d && !d.endsWith('.local')))];
-  const icon = { ok: '✅', warn: '⚠️', fail: '❌' };
-  main.innerHTML = `<h1>Deliverability</h1><p class="sub">Tools that keep your emails out of spam. Do these in order before your first big send.</p>
-  <div class="card"><h2>1 · Check your domain setup</h2><p class="hint" style="margin-top:-6px">SPF, DKIM and DMARC prove your emails are really from you. Gmail and Yahoo now reject bulk email without them.</p>
-    <div class="row"><input id="dm" style="max-width:260px" placeholder="yourcompany.com" value="${esc(domains[0] || '')}" list="dml"><datalist id="dml">${domains.map((d) => `<option value="${esc(d)}">`).join('')}</datalist><input id="dk" style="max-width:220px" placeholder="DKIM selector (optional)"><button class="primary" id="dm-go">Check domain</button></div><div id="dm-res" style="margin-top:12px"></div></div>
-
-  <div class="card"><h2>2 · Verify your contacts</h2><p class="hint" style="margin-top:-6px">Finds fake domains, typos (gmial.com), throwaway addresses and shared inboxes before they bounce and hurt your reputation.</p>
-    <div class="row"><select id="vf-list" style="width:auto"><option value="">All subscribed contacts</option>${cache.lists.map((l) => `<option value="${l.id}">${esc(l.name)}</option>`).join('')}</select><button class="primary" id="vf-go">Verify</button>
-    <span class="hint">Last results: ✅ ${o.verify.ok} good · ⚠️ ${o.verify.risky} risky · ❌ ${o.verify.invalid} invalid · ${o.verify.unchecked} not checked</span></div>
-    <div id="vf-res" style="margin-top:12px"></div></div>
-
-  <div class="card"><h2>3 · Warm-up & sending limits</h2><p class="hint" style="margin-top:-6px">New accounts must build trust slowly. Turn on warm-up for each account in Settings. MailPilot raises the daily limit automatically.</p>
-    ${o.accounts.length ? `<table><tr><th>Account</th><th>Warm-up</th><th>Today's limit</th><th>Sent today</th></tr>${o.accounts.map((a) => `<tr><td>${esc(a.name)}</td><td>${a.warmup ? `🔥 Day ${a.warmup_day}` : '<span class="hint">off</span>'}</td><td>${a.effective_cap || 'unlimited'}</td><td>${a.sent_today}</td></tr>`).join('')}</table>` : '<p class="hint">No accounts yet.</p>'}
-    <p class="hint">Safety net: any campaign is <b>auto-paused</b> if more than 2% of emails bounce or spam complaints exceed 0.1%.</p></div>
-
-  <div class="card"><h2>3b · Blocklist check</h2><p class="hint" style="margin-top:-6px">Checks your sending domains and mail servers against public spam blocklists (Spamhaus, SpamCop, SURBL…). Being listed is a major cause of junk-folder delivery.</p>
-    <div class="row"><button class="primary" id="bl-go">Check my accounts</button><input id="bl-in" placeholder="…or a domain / IP address" style="max-width:260px"><button id="bl-one">Check</button></div><div id="bl-res" style="margin-top:12px"></div></div>
-
-  <div class="card"><h2>4 · Bounces & complaints</h2><p class="hint" style="margin-top:-6px">MailPilot reads “undeliverable” and spam-complaint reports from your inbox (every 10 minutes) and automatically stops emailing those people. Needs an incoming (IMAP) server on your account in Settings.</p>
-    <div class="row"><button id="bn-go">Scan inbox now</button><span class="hint" id="bn-res">${o.bounce_last ? `Last scan ${dt(o.bounce_last.at)}: ${o.bounce_last.results.map((r) => esc(r.account) + ' — ' + (r.error ? 'error: ' + esc(r.error) : `${r.bounces} bounces, ${r.complaints} complaints`)).join('; ') || 'no accounts with IMAP'}` : 'Not scanned yet.'}</span></div></div>
-
-  <div class="card"><div class="row between"><h2 style="margin:0">5 · Suppression list <span class="badge">${o.suppressed}</span></h2><a class="btn" href="/api/suppressions/export?ws=${WS}">⬇ Export</a></div>
-    <p class="hint">Addresses that must never be emailed again: unsubscribes, bounces, complaints and invalid addresses are added automatically. Imports and campaigns always skip them.</p>
-    <div class="row"><textarea id="sp-in" rows="2" placeholder="Add addresses to never email (one per line or comma-separated)" style="flex:1;min-width:240px"></textarea><button id="sp-add">Add</button></div>
-    <div class="row" style="margin:12px 0"><input id="sp-q" placeholder="Search…" style="max-width:260px"></div><div id="sp-list"></div></div>`;
-
-  $('#dm-go').onclick = guard(async () => {
-    const b = $('#dm-go'); b.disabled = true; b.textContent = 'Checking…';
-    try {
-      const r = await api('/deliverability/domain', 'POST', { domain: $('#dm').value, selector: $('#dk').value });
-      $('#dm-res').innerHTML = `<div><b>${icon[r.summary]} ${esc(r.domain)} — ${r.summary === 'ok' ? 'looks good' : r.summary === 'warn' ? 'needs attention' : 'problems found'}</b></div>` +
-        r.items.map((i) => `<div style="margin:10px 0"><b>${icon[i.status]} ${esc(i.title)}</b><div class="hint" style="word-break:break-all">${esc(i.detail)}</div>${i.fix ? `<div style="margin-top:2px">🔧 ${esc(i.fix)}</div>` : ''}</div>`).join('');
-    } finally { b.disabled = false; b.textContent = 'Check domain'; }
-  });
-
-  const showVerify = (j) => {
-    const el = $('#vf-res'); if (!el || j.none) return;
-    if (!j.done) { el.innerHTML = `<div class="progress"><i style="width:${(j.progress / j.total) * 100}%"></i></div><div class="hint">Checked ${j.progress} of ${j.total}…</div>`; return; }
-    if (j.error) { el.innerHTML = `<div class="badge failed">${esc(j.error)}</div>`; return; }
-    el.innerHTML = `<div>✅ <b>${j.counts.ok}</b> good · ⚠️ <b>${j.counts.risky}</b> risky · ❌ <b>${j.counts.invalid}</b> invalid</div>
-      ${j.problems.length ? `<div class="row" style="margin:10px 0"><button class="danger" id="vf-inv">Suppress invalid (${j.counts.invalid})</button><button id="vf-all">Suppress invalid + risky</button></div>
-      <table><tr><th>Email</th><th>Result</th><th>Why</th></tr>${j.problems.map((p) => `<tr><td>${esc(p.email)}</td><td><span class="badge ${p.status === 'invalid' ? 'failed' : 'warn'}">${p.status}</span></td><td class="hint">${esc(p.note)}${p.suggestion ? ` — try <b>${esc(p.suggestion)}</b>` : ''}</td></tr>`).join('')}</table>` : '<p>🎉 Your list looks clean.</p>'}`;
-    const apply = (includeRisky) => guard(async () => { if (!confirm('Stop emailing these contacts and add them to the suppression list?')) return; const r = await api('/verify/apply', 'POST', { includeRisky }); toast(`${r.suppressed} contacts suppressed`); route(); });
-    $('#vf-inv')?.addEventListener('click', apply(false)); $('#vf-all')?.addEventListener('click', apply(true));
-  };
-  const poll = guard(async () => { const j = await api('/verify/status'); showVerify(j); if (!j.none && !j.done) setTimeout(poll, 700); });
-  $('#vf-go').onclick = guard(async () => { await api('/verify/start', 'POST', { listId: $('#vf-list').value || null }); poll(); });
-  api('/verify/status').then((j) => { if (!j.none) showVerify(j); if (!j.none && !j.done) poll(); });
-
-  const showBl = (rs) => { $('#bl-res').innerHTML = rs.map((t) => `<div style="margin:10px 0"><b>${t.results.some((x) => x.status === 'listed') ? '❌' : '✅'} ${esc(t.value)}</b> <span class="hint">${esc(t.kind)}${t.ip ? ' · ' + esc(t.ip) : ''}</span>${t.error ? `<div class="hint">${esc(t.error)}</div>` : ''}<div class="chips" style="margin-top:4px">${t.results.map((x) => `<span class="badge ${x.status === 'listed' ? 'failed' : x.status === 'clean' ? 'ok' : 'warn'}" title="${esc(x.detail || '')}">${esc(x.list)}: ${x.status}</span>`).join('')}</div>${t.note ? `<div class="hint">${esc(t.note)}</div>` : ''}</div>`).join('') + '<p class="hint">“unavailable” means that list refuses lookups from your DNS resolver (Spamhaus and URIBL do this for many ISP and public DNS servers) — it does not mean you are listed.</p>'; };
-  $('#bl-go').onclick = guard(async () => { $('#bl-res').textContent = 'Checking…'; showBl((await api('/deliverability/blocklist', 'POST', {})).results); });
-  $('#bl-one').onclick = guard(async () => { const v = $('#bl-in').value.trim(); if (!v) return; $('#bl-res').textContent = 'Checking…'; showBl((await api('/deliverability/blocklist', 'POST', { targets: [{ value: v, kind: /^[\d.]+$/.test(v) ? 'ip' : 'domain' }] })).results); });
-  $('#bn-go').onclick = guard(async () => { $('#bn-res').textContent = 'Scanning…'; const r = await api('/bounces/scan', 'POST'); $('#bn-res').textContent = r.results.map((x) => `${x.account}: ` + (x.error ? 'error — ' + x.error : `${x.scanned} message(s) checked, ${x.bounces} bounces, ${x.complaints} complaints`)).join(' | '); });
-
-  const drawSup = guard(async () => {
-    const r = await api('/suppressions?q=' + encodeURIComponent($('#sp-q').value));
-    $('#sp-list').innerHTML = r.rows.length ? `<table><tr><th>Email</th><th>Reason</th><th>Added</th><th></th></tr>${r.rows.map((s) => `<tr><td>${esc(s.email)}</td><td><span class="badge">${esc(s.reason)}</span></td><td>${dt(s.created_at)}</td><td><button class="small ghost danger" data-r="${s.id}">Remove</button></td></tr>`).join('')}</table>${r.total > r.rows.length ? `<p class="hint">Showing latest ${r.rows.length} of ${r.total}. Use search or export.</p>` : ''}` : '<p class="hint">Nothing here yet.</p>';
-    $$('[data-r]').forEach((b) => b.onclick = guard(async () => { if (confirm('Remove from the suppression list? Only do this if the person has asked to hear from you again.')) { await api('/suppressions/' + b.dataset.r, 'DELETE'); drawSup(); } }));
-  });
-  $('#sp-q').oninput = debounce(drawSup, 250);
-  $('#sp-add').onclick = guard(async () => { const r = await api('/suppressions', 'POST', { emails: $('#sp-in').value }); toast(`${r.added} added`); $('#sp-in').value = ''; drawSup(); });
-  drawSup();
-};
-
-
-// Signup forms
-views.forms = async () => {
-  const list = await api('/forms');
-  main.innerHTML = `<div class="row between"><div><h1>Signup forms</h1><p class="sub">Let people subscribe themselves from your website — with a confirmation email (double opt-in) so your list stays clean.</p></div><button class="primary" id="fm-new">＋ New form</button></div>
-    ${list.length ? `<table><tr><th>Form</th><th>List</th><th>Confirmation</th><th>Subscribed</th><th>Waiting to confirm</th></tr>${list.map((f) => `<tr class="click" data-id="${f.id}"><td><b>${esc(f.name)}</b></td><td>${esc(cache.lists.find((l) => l.id === f.list_id)?.name || '—')}</td><td>${f.double_optin ? 'Double opt-in ✓' : 'Instant'}</td><td>${f.subscribed}</td><td>${f.pending}</td></tr>`).join('')}</table>` : '<div class="card empty">No forms yet. Create one, then paste its code into your website.</div>'}`;
-  $('#fm-new').onclick = () => formModal(null);
-  $$('tr.click').forEach((tr) => tr.onclick = () => formModal(list.find((f) => f.id == tr.dataset.id)));
-};
-async function formModal(f) {
-  const set = await api('/settings');
-  const g = f ? { ...f } : { name: '', list_id: cache.lists[0]?.id || '', double_optin: true, ask_name: true, account_id: cache.accounts.find((a) => a.type !== 'sink')?.id || cache.accounts[0]?.id || '', button_text: 'Subscribe', success_message: 'Thanks! Please check your inbox to confirm your subscription.', redirect_url: '', confirm_subject: 'Please confirm your subscription', new_list_name: '' };
-  const m = modal('', { wide: true });
-  const draw = () => {
-    const url = `${set.base_url}/f/${f?.ref}`;
-    const html = `<form action="${url}" method="post">\n${g.ask_name ? '  <input name="first_name" placeholder="First name">\n' : ''}  <input type="email" name="email" placeholder="Your email" required>\n  <button type="submit">${esc(g.button_text)}</button>\n</form>`;
-    const iframe = `<iframe src="${url}" style="border:0;width:100%;max-width:440px;height:${g.ask_name ? 250 : 200}px" title="${esc(g.name)}"></iframe>`;
-    m.el.innerHTML = `<h2>${f ? 'Edit' : 'New'} signup form</h2><div class="two"><div>
-      <div class="field"><label>Form name</label><input data-f="name" value="${esc(g.name)}" placeholder="e.g. Website newsletter"></div>
-      ${f ? `<div class="field"><label>Adds people to</label><select data-f="list_id">${cache.lists.map((l) => `<option value="${l.id}" ${l.id == g.list_id ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></div>`
-        : `<div class="field"><label>Adds people to</label><select data-f="list_id"><option value="">— new list —</option>${cache.lists.map((l) => `<option value="${l.id}" ${l.id == g.list_id ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></div>${g.list_id ? '' : `<div class="field"><label>New list name</label><input data-f="new_list_name" value="${esc(g.new_list_name || 'Website signups')}"></div>`}`}
-      <label><input type="checkbox" data-f="double_optin" ${g.double_optin ? 'checked' : ''}> <b>Double opt-in</b> — send a confirmation email first (recommended: stops fake and mistyped addresses, protects your reputation)</label>
-      <label style="margin-top:6px"><input type="checkbox" data-f="ask_name" ${g.ask_name ? 'checked' : ''}> Ask for first name</label>
-      ${g.double_optin ? `<div class="field" style="margin-top:10px"><label>Send confirmation from</label><select data-f="account_id">${cache.accounts.map((a) => `<option value="${a.id}" ${a.id == g.account_id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></div><div class="field"><label>Confirmation email subject</label><input data-f="confirm_subject" value="${esc(g.confirm_subject)}"></div>` : ''}
-      <div class="two"><div class="field"><label>Button text</label><input data-f="button_text" value="${esc(g.button_text)}"></div><div class="field"><label>Redirect after signup <span class="hint">(optional)</span></label><input data-f="redirect_url" value="${esc(g.redirect_url)}" placeholder="https://yoursite.com/thanks"></div></div>
-      <div class="field"><label>Thank-you message</label><input data-f="success_message" value="${esc(g.success_message)}"></div>
-      <div class="row"><button class="primary" id="fm-save">${f ? 'Save' : 'Create form'}</button>${f ? '<button class="danger" id="fm-del">Delete</button>' : ''}<button id="fm-x">Close</button></div></div>
-      <div>${f ? `${/localhost|127\.0\.0\.1/.test(set.base_url) ? '<div class="card" style="border-color:var(--warn)">⚠ Your public web address is still <code>localhost</code>, so these codes only work on this computer. Set your public address in <a href="#/settings" id="fm-set">Settings</a> first (see the README on tunnels).</div>' : ''}
-        <div class="field"><label>Link to share</label><input readonly value="${esc(url)}" onclick="this.select()"></div>
-        <div class="field"><label>Embed on your website (iframe)</label><textarea readonly rows="3" onclick="this.select()">${esc(iframe)}</textarea></div>
-        <div class="field"><label>Or paste this plain HTML form (style it however you like)</label><textarea readonly rows="6" onclick="this.select()">${esc(html)}</textarea></div>
-        <label>Preview</label><iframe src="/f/${f.ref}" style="border:1px solid var(--line);border-radius:8px;width:100%;height:240px;background:#fff"></iframe>`
-        : '<div class="card"><b>After you create the form</b>, you will get a share link, an iframe and plain HTML to put on your website.</div>'}</div></div>`;
-    $$('[data-f]', m.el).forEach((i) => i.onchange = () => {
-      const k = i.dataset.f; g[k] = i.type === 'checkbox' ? i.checked : i.value;
-      if (['double_optin', 'list_id', 'ask_name'].includes(k)) { pull(); draw(); }
-    });
-    $('#fm-x', m.el).onclick = m.close;
-    $('#fm-set', m.el)?.addEventListener('click', m.close);
-    $('#fm-save', m.el).onclick = guard(async () => {
-      pull(); const body = { ...g }; delete body.subscribed; delete body.pending; delete body.created_at; delete body.id;
-      body.list_id = g.list_id ? +g.list_id : null; body.account_id = g.account_id ? +g.account_id : null;
-      if (f) { await api('/forms/' + f.id, 'PUT', body); m.close(); route(); } else { const r = await api('/forms', 'POST', body); m.close(); await route(); toast('Form created'); formModal((await api('/forms')).find((x) => x.id === r.id)); }
-    });
-    $('#fm-del', m.el)?.addEventListener('click', guard(async () => { if (confirm('Delete this form? Embedded copies will stop working.')) { await api('/forms/' + f.id, 'DELETE'); m.close(); route(); } }));
-  };
-  const pull = () => $$('[data-f]', m.el).forEach((i) => { g[i.dataset.f] = i.type === 'checkbox' ? i.checked : i.value; });
-  draw();
-}
+initAnalytics({ $, $$, esc, api, main, go, store, views, toast, guard, nav: () => navToken });
+initInbox({ $, $$, esc, toast, guard, api, modal, main, every, nav: () => navToken, store, cache, views, ws: () => WS, loadRefs, readFile, fileKb, debounce });
+initCalendar({ $, $$, esc, toast, guard, api, modal, main, go, store, views, nav: () => navToken, switchClient, ws: () => WS, debounce });
+initForms({ $, $$, esc, toast, guard, api, modal, main, go, store, views, nav: () => navToken, cache, debounce, loadRefs });
+tplApi = initTemplates({ $, $$, esc, toast, guard, api, modal, main, go, views, nav: () => navToken, cache, createEditor, debounce, route });
+clApi = initClients({ $, $$, esc, toast, guard, api, modal, main, go, store, views, nav: () => navToken, switchClient, ws: () => WS, applyClients, debounce, colors: CLIENT_COLORS, clients: () => CLIENTS });
+initReports({ $, $$, esc, toast, guard, api, modal, main, store, views, nav: () => navToken, cache, dt, switchClient, route, ws: () => WS, debounce });
+initDeliverability({ $, $$, esc, toast, guard, api, modal, main, store, views, nav: () => navToken, cache, dt, route, ws: () => WS, debounce, go });
+settingsApi = initSettings({ $, $$, esc, toast, guard, api, main, store, cache, dt, route, go, applyTheme, getTheme, debounce });
+initHome({ $, $$, esc, toast, guard, api, modal, main, go, store, views, nav: () => navToken, cache, dt, switchClient, composeModal, importModal, openPalette });
+initAutomations({ $, $$, esc, toast, guard, api, modal, main, go, dt, pct, every, nav: () => navToken, store, cache, views, createEditor, templatePicker, replyBox, fileKb, readFile, ask, loadRefs, loadClassic: (id) => classicAutomation(id) });
 
 // Quick compose + inbox
 function composeModal(prefill = {}) {
   const st = { mode: 'html', subject: prefill.subject || '', html: '', text: prefill.text || '', preheader: '' };
   const m = modal(`<h2>Send an email</h2><div class="two"><div class="field"><label>From</label><select id="q-acc">${cache.accounts.map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></div><div class="field"><label>To</label><input id="q-to" value="${esc(prefill.to || '')}" placeholder="name@example.com"></div></div><div id="ed"></div>
+    <div class="field" style="margin-top:10px"><label>Replies</label><div id="q-rp"></div></div>
+    <div class="field" style="margin-top:10px"><label>Attachments <span class="hint">(optional, up to 5 files)</span></label><input type="file" id="q-files" multiple></div>
     <div class="row" style="margin-top:14px"><button class="primary" id="q-send">Send</button><button id="q-x">Cancel</button></div>`, { wide: true });
   if (prefill.text) st.mode = 'text';
   createEditor($('#ed', m.el), st, { onChange: () => {} });
+  const paintQ = () => { $('#q-rp', m.el).innerHTML = replyBox(st.reply_mode, st.reply_to, 'qrp'); $$('input[name="qrp"]', m.el).forEach((r) => r.onchange = () => { st.reply_mode = r.value; st.reply_to = ''; paintQ(); }); $('#qrp-to', m.el).oninput = (e) => { st.reply_to = e.target.value; }; };
+  paintQ();
   $('#q-x', m.el).onclick = m.close;
-  $('#q-send', m.el).onclick = guard(async () => { const r = await api('/send-single', 'POST', { account_id: +$('#q-acc', m.el).value, to: $('#q-to', m.el).value, ...st }); toast(`Sent to ${r.sent} address(es)`); m.close(); });
+  $('#q-send', m.el).onclick = guard(async () => { const attachments = []; for (const f of [...$('#q-files', m.el).files]) attachments.push({ name: f.name, type: f.type, data: await readFile(f) }); const r = await api('/send-single', 'POST', { account_id: +$('#q-acc', m.el).value, to: $('#q-to', m.el).value, ...st, attachments, in_reply_to: prefill.in_reply_to }); toast(`Sent to ${r.sent} address(es)`); m.close(); });
 }
-views.inbox = async () => {
-  const imapAccs = cache.accounts.filter((a) => a.imap_host), sinks = cache.accounts.filter((a) => a.type === 'sink');
-  let sel = store.get('inboxAcc', imapAccs[0] ? 'a' + imapAccs[0].id : sinks[0] ? 'sink' : '');
-  main.innerHTML = `<div class="row between"><div><h1>Inbox</h1><p class="sub">Read and reply to your mail — plus the Test Outbox for dry runs.</p></div><div class="row"><select id="i-acc" style="width:auto">${imapAccs.map((a) => `<option value="a${a.id}">${esc(a.name)} — Inbox</option>`).join('')}<option value="sink">Test Outbox (nothing really sent)</option></select><button class="primary" id="i-new">✉ New email</button></div></div>
-    <div class="inbox"><div class="list" id="i-list"></div><div class="read" id="i-read"><div class="empty">Select a message</div></div></div>
-    ${imapAccs.length ? '' : '<p class="hint">To read real mail, add an incoming (IMAP) server to an account in <a href="#/settings">Settings</a>.</p>'}`;
-  $('#i-acc').value = sel; if ($('#i-acc').value !== sel) $('#i-acc').value = 'sink';
-  $('#i-new').onclick = () => composeModal();
-  const showMsg = (msg, replyTo) => {
-    $('#i-read').innerHTML = `<h2>${esc(msg.subject)}</h2><div class="hint">From ${esc(msg.from)} → ${esc(msg.to)} · ${msg.date ? dt(new Date(msg.date).getTime()) : ''}</div>${replyTo ? '<p><button class="small" id="i-reply">↩ Reply</button></p>' : ''}${msg.html ? '<iframe sandbox="" id="i-frame"></iframe>' : `<pre style="white-space:pre-wrap;font:inherit">${esc(msg.text)}</pre>`}`;
-    if (msg.html) $('#i-frame').srcdoc = msg.html.replace(/<head>/i, '<head><base target="_blank">');
-    $('#i-reply')?.addEventListener('click', () => composeModal({ to: replyTo, subject: 'Re: ' + msg.subject, text: `\n\n--- On ${msg.date ? new Date(msg.date).toLocaleString() : ''}, ${msg.from} wrote:\n` + String(msg.text || '').split('\n').map((l) => '> ' + l).join('\n') }));
-  };
-  const load = guard(async () => {
-    sel = $('#i-acc').value; store.set('inboxAcc', sel);
-    const L = $('#i-list'); L.innerHTML = '<div class="empty">Loading…</div>';
-    if (sel === 'sink') {
-      const items = await api('/outbox');
-      L.innerHTML = (items.length ? `<div style="padding:8px"><button class="small danger" id="i-clr">Clear all</button></div>` : '') + (items.map((m) => `<div class="item" data-f="${esc(m.file)}"><b>${esc(m.subject)}</b><small>To: ${esc(m.to)}</small></div>`).join('') || '<div class="empty">Nothing here. Campaigns sent through a “Test sink” account appear here.</div>');
-      $('#i-clr')?.addEventListener('click', guard(async () => { await api('/outbox', 'DELETE'); load(); }));
-      L.onclick = guard(async (e) => { const it = e.target.closest('.item'); if (!it) return; $$('.item', L).forEach((x) => x.classList.toggle('on', x === it)); showMsg(await api('/outbox/' + encodeURIComponent(it.dataset.f))); });
-    } else {
-      const aid = sel.slice(1);
-      try {
-        const r = await api('/inbox?account_id=' + aid);
-        L.innerHTML = r.messages.map((m) => `<div class="item ${m.seen ? '' : 'unseen'}" data-u="${m.uid}" data-from="${esc(m.from_email)}"><b>${esc(m.from)}</b><div>${esc(m.subject)}</div><small>${dt(m.date && new Date(m.date).getTime())}</small></div>`).join('') || '<div class="empty">Inbox is empty.</div>';
-      } catch (e) { L.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
-      L.onclick = guard(async (e) => { const it = e.target.closest('.item'); if (!it) return; $$('.item', L).forEach((x) => x.classList.toggle('on', x === it)); it.classList.remove('unseen'); const msg = await api(`/inbox/message?account_id=${aid}&uid=${it.dataset.u}`); showMsg(msg, msg.reply_to); });
-    }
-  });
-  $('#i-acc').onchange = load; load();
-};
-
 // Settings
 const PRESETS = {
   gmail: { name: 'Gmail', host: 'smtp.gmail.com', port: 465, secure: 1, imap_host: 'imap.gmail.com', hint: 'Use an App Password (Google Account → Security → 2-Step Verification → App passwords). Gmail limits ~500 emails/day.', daily_limit: 450 },
   outlook: { name: 'Outlook / Microsoft 365', host: 'smtp.office365.com', port: 587, secure: 0, imap_host: 'outlook.office365.com', hint: 'Your SMTP login is your full email address. Some tenants need SMTP AUTH enabled by an admin.', daily_limit: 300 },
   yahoo: { name: 'Yahoo Mail', host: 'smtp.mail.yahoo.com', port: 465, secure: 1, imap_host: 'imap.mail.yahoo.com', hint: 'Create an App Password in Yahoo Account Security.', daily_limit: 400 },
   zoho: { name: 'Zoho Mail', host: 'smtp.zoho.com', port: 465, secure: 1, imap_host: 'imap.zoho.com', hint: 'Use an app-specific password.', daily_limit: 0 },
+  zeptomail: { name: 'ZeptoMail (Zoho) — transactional only', type: 'zeptomail', host: 'com', hint: 'For automatic, one-to-one emails only (welcome messages, confirmations, receipts). Zoho does not allow newsletters or promotional campaigns on ZeptoMail, so use Amazon SES, SendGrid or Mailgun for those. Paste the “Send Mail token” from ZeptoMail (Mail Agent → SMTP/API) and pick the region of your account. Verify your sending domain in ZeptoMail first. Set up the bounce webhook in Settings.', per_minute: 60 },
   ses: { name: 'Amazon SES', type: 'ses', host: 'us-east-1', hint: 'Best for large lists. In AWS: verify your domain in SES, request production access, then create an IAM user with SES send permission and paste its access key. Set up the bounce webhook in Settings.', per_minute: 100 },
+  brevo: { name: 'Brevo (Sendinblue)', type: 'brevo', hint: 'Create an API key in Brevo (your name → SMTP & API → API Keys, a “v3” key) and paste it here. Verify your sender address or domain in Brevo first (Senders, Domains & Dedicated IPs). If you use Brevo’s “Authorized IPs” security setting, allow this computer’s IP or turn it off. The free plan sends up to 300 emails a day. Set up the bounce webhook in Settings.', per_minute: 100, daily_limit: 300 },
   sendgrid: { name: 'SendGrid', type: 'sendgrid', hint: 'Paste a SendGrid API key with “Mail Send” permission, and authenticate your domain in SendGrid first.', per_minute: 100 },
   mailgun: { name: 'Mailgun', type: 'mailgun', user: 'us', hint: 'Use your Mailgun sending domain and a Mailgun API key. Choose EU if your account is in the EU region.', per_minute: 100 },
-  custom: { name: 'Other SMTP server', host: '', port: 587, secure: 0, imap_host: '', hint: 'Works with Brevo, Mailgun, SendGrid, Amazon SES, your web host — use their SMTP details. These are best for big lists.', daily_limit: 0 },
-  sink: { name: 'Test sink (practice mode)', type: 'sink', hint: 'Nothing is really sent. Emails are saved to the Test Outbox in Inbox so you can see exactly what recipients would get.' },
+  custom: { name: 'Other SMTP server', host: '', port: 587, secure: 0, imap_host: '', hint: 'Works with Brevo, ZeptoMail, Mailgun, SendGrid, Amazon SES, your web host — use their SMTP details. These are best for big lists.', daily_limit: 0 },
+  sink: { name: 'Test mode (sandbox)', type: 'sink', hint: 'Nothing is really sent. Emails are saved to the Test Outbox in Inbox so you can see exactly what recipients would get.' },
 };
 views.settings = async (op, id) => {
   const s = await api('/settings');
   setTimeout(() => { if (op === 'edit') { const a = cache.accounts.find((x) => x.id == id); if (a) accountModal(a); history.replaceState(null, '', '#/settings'); } }, 0);
   main.innerHTML = `<h1>Settings</h1><p class="sub">Connect your email accounts and set sender details.</p>
   <div class="card"><div class="row between"><h2 style="margin:0">Sending accounts</h2><button class="primary" id="s-add">＋ Add account</button></div>
-  ${cache.accounts.length ? `<table style="margin-top:12px"><tr><th>Name</th><th>From</th><th>Server</th><th>Pace</th><th></th></tr>${cache.accounts.map((a) => `<tr><td><b>${esc(a.name)}</b>${a.auth_error ? '<div><span class="badge failed" title="' + esc(a.auth_error) + '">⚠ Wrong username/password</span></div>' : a.in_error ? '<div><span class="badge warn" title="' + esc(a.in_error) + '">⚠ Incoming mail login failed</span></div>' : ''}</td><td>${esc(a.from_email || '—')}</td><td>${a.type === 'sink' ? 'Test sink' : ['ses', 'sendgrid', 'mailgun'].includes(a.type) ? a.type.toUpperCase() + ' API' : esc(a.host) + ':' + a.port}</td><td>${a.per_minute}/min${a.effective_cap ? ` · ${a.effective_cap}/day` : ''}${a.warmup ? ' 🔥 warm-up' : ''}</td><td class="row"><button class="small" data-t="${a.id}">Test</button><button class="small" data-e="${a.id}">Edit</button></td></tr>`).join('')}</table>` : '<p class="hint" style="margin-top:12px">No accounts yet. Add one (or a Test sink to practise).</p>'}</div>
+  ${cache.accounts.length ? `<table style="margin-top:12px"><tr><th>Name</th><th>From</th><th>Server</th><th>Pace</th><th></th></tr>${cache.accounts.map((a) => `<tr><td><b>${esc(a.name)}</b>${a.auth_error ? '<div><span class="badge failed" title="' + esc(a.auth_error) + '">⚠ Wrong username/password</span></div>' : a.in_error ? '<div><span class="badge warn" title="' + esc(a.in_error) + '">⚠ Incoming mail login failed</span></div>' : ''}</td><td>${esc(a.from_email || '—')}</td><td>${a.type === 'sink' ? 'Test mode' : ['ses', 'sendgrid', 'mailgun', 'zeptomail', 'brevo'].includes(a.type) ? a.type.toUpperCase() + ' API' : esc(a.host) + ':' + a.port}</td><td>${a.per_minute}/min${a.effective_cap ? ` · ${a.effective_cap}/day` : ''}${a.warmup ? ' 🔥 warm-up' : ''}</td><td class="row"><button class="small" data-t="${a.id}">Test</button><button class="small" data-e="${a.id}">Edit</button></td></tr>`).join('')}</table>` : '<p class="hint" style="margin-top:12px">No accounts yet. Add one (or a Test mode to practise).</p>'}</div>
   <div class="card"><h2>Compliance & tracking</h2><div class="field"><label>Your business name &amp; postal address <span class="hint">(added to every email footer — required by anti-spam laws like CAN-SPAM)</span></label><input id="s-addr" value="${esc(s.company_address)}" placeholder="Acme Inc, 123 Main St, City, Country"></div>
-  <div class="field"><label>Email me when something needs attention <span class="hint">(optional — login problems and client approval replies; sent from one of this client’s working accounts)</span></label><input id="s-alert" value="${esc(s.alert_email)}" placeholder="you@example.com"></div>
+  
   <div class="field"><label>Public web address of this app <span class="hint">(used in open-tracking, click-tracking and unsubscribe links)</span></label><input id="s-base" value="${esc(s.base_url)}"><div class="hint">Recipients' devices must be able to reach this address. On your own computer it's <code>http://localhost:${s.port}</code>, which only works for you. To make unsubscribe &amp; tracking work for everyone, expose MailPilot with a free tunnel (e.g. Cloudflare Tunnel or ngrok) and paste its https address here.</div></div>
   <button class="primary" id="s-save">Save</button><p class="hint">Data is stored in: <code>${esc(s.data_dir)}</code> — back up this folder to back up everything.</p></div>`;
   api('/webhooks').then((w) => {
     const u = (n) => `${w.base}/webhook/${w.secret}/${n}`;
-    $('#main').insertAdjacentHTML('beforeend', `<div class="card"><h2>Bounce & complaint webhooks</h2><p class="hint" style="margin-top:-6px">If you send through SendGrid, Mailgun or Amazon SES, tell the provider to report bounces and spam complaints to these addresses so MailPilot can suppress those contacts automatically. They need your <b>public web address</b> above to be reachable from the internet. Keep these links private.</p>
-      <div class="field"><label>SendGrid → Settings → Mail Settings → Event Webhook (tick Bounced, Dropped, Spam Reports)</label><input readonly value="${esc(u('sendgrid'))}" onclick="this.select()"></div>
-      <div class="field"><label>Mailgun → Sending → Webhooks (add “Permanent failure” and “Spam complaints”)</label><input readonly value="${esc(u('mailgun'))}" onclick="this.select()"></div>
-      <div class="field"><label>Amazon SES → create an SNS topic for bounces and complaints, subscribe this HTTPS endpoint (it confirms itself)</label><input readonly value="${esc(u('ses'))}" onclick="this.select()"></div></div>`);
+    $('#main').insertAdjacentHTML('beforeend', `<div class="card"><h2>Bounce & complaint webhooks</h2><p class="hint" style="margin-top:-6px">If you send through Brevo, SendGrid, Mailgun, ZeptoMail or Amazon SES, tell the provider to report bounces and spam complaints to these addresses so MailPilot can suppress those contacts automatically. They need your <b>public web address</b> above to be reachable from the internet. Keep these links private.</p>
+      <div class="field"><label>SendGrid → Settings → Mail Settings → Event Webhook (tick Bounced, Dropped, Spam Reports)</label><input readonly value="${esc(u('sendgrid'))}"></div>
+      <div class="field"><label>Mailgun → Sending → Webhooks (add “Permanent failure” and “Spam complaints”)</label><input readonly value="${esc(u('mailgun'))}"></div>
+      <div class="field"><label>Brevo → Transactional → Settings → Webhooks (tick Hard bounce, Blocked, Invalid email, Spam, Unsubscribed)</label><input readonly value="${esc(u('brevo'))}"></div>
+      <div class="field"><label>ZeptoMail → Mail Agent → Webhooks (tick Hard bounce)</label><input readonly value="${esc(u('zeptomail'))}"></div>
+      <div class="field"><label>Amazon SES → create an SNS topic for bounces and complaints, subscribe this HTTPS endpoint (it confirms itself)</label><input readonly value="${esc(u('ses'))}"></div></div>`);
   }).catch(() => {});
 
   api('/security').then((sec) => {
@@ -1080,7 +1185,7 @@ views.settings = async (op, id) => {
       <div class="field"><label>Client secret ${g.has_secret ? '<span class="hint">(saved — leave blank to keep it)</span>' : ''}</label><input id="g-secret" type="password" autocomplete="new-password"></div>
       <div class="field"><label>Who may sign in <span class="hint">(one per line: <code>you@gmail.com</code>, or a whole company <code>@yourcompany.com</code>)</span></label><textarea id="g-allowed" rows="3" placeholder="you@gmail.com&#10;@yourcompany.com">${esc(g.allowed)}</textarea></div>
       <div class="row"><button class="primary" id="g-save">${g.enabled ? 'Save changes' : 'Turn on Google sign-in'}</button>${g.enabled ? '<button class="danger" id="g-off">Turn off</button>' : ''}</div>`}
-      ${g.users.length ? `<h3 style="margin:18px 0 8px;font-size:15px">People who have signed in</h3><table><tr><th>Person</th><th>Joined</th><th>Last sign-in</th><th></th></tr>${g.users.map((u) => `<tr><td>${u.picture ? `<img src="${esc(u.picture)}" alt="" width="22" height="22" style="border-radius:50%;vertical-align:middle;margin-right:6px" referrerpolicy="no-referrer">` : ''}<b>${esc(u.name || u.email)}</b><div class="hint">${esc(u.email)}</div></td><td>${dt(u.created_at)}</td><td>${dt(u.last_login)}</td><td>${u.blocked ? `<span class="badge failed">blocked</span> <button class="small" data-gu="unblock" data-e="${esc(u.email)}">Allow again</button>` : `<button class="small danger" data-gu="block" data-e="${esc(u.email)}">Remove access</button>`}</td></tr>`).join('')}</table>` : ''}
+      ${g.users.length ? `<h3 style="margin:18px 0 8px;font-size:15px">People who have signed in</h3><table><tr><th>Person</th><th>Joined</th><th>Last sign-in</th><th></th></tr>${g.users.map((u) => `<tr><td>${u.picture ? `<img src="${esc(u.picture)}" alt="" width="22" height="22" style="border-radius:50%;vertical-align:middle;margin-right:6px" referrerpolicy="no-referrer">` : ''}<b>${esc(u.name || u.email)}</b>${u.role === 'operator' ? ' <span class="badge">operator</span>' : ''}<div class="hint">${esc(u.email)}</div></td><td>${dt(u.created_at)}</td><td>${dt(u.last_login)}</td><td>${u.blocked ? `<span class="badge failed">blocked</span> <button class="small" data-gu="unblock" data-e="${esc(u.email)}">Allow again</button>` : `<button class="small danger" data-gu="block" data-e="${esc(u.email)}">Remove access</button>`}</td></tr>`).join('')}</table>` : ''}
       <p class="hint">Passwords and Google can be used together. Signing in on this computer (<code>localhost</code>) never requires either unless you've set a password.</p>`;
     $('#main').append(el); addPasswordToggles(el);
     $('#g-copy', el)?.addEventListener('click', () => { navigator.clipboard?.writeText(g.redirect_uri); toast('Copied'); });
@@ -1089,6 +1194,24 @@ views.settings = async (op, id) => {
     $$('[data-gu]', el).forEach((b) => b.onclick = guard(async () => { await api('/security/google/users', 'POST', { email: b.dataset.e, action: b.dataset.gu }); route(); }));
   }).catch(() => {});
 
+  api('/security').then((sec) => {
+    if (!sec.operators) return;
+    const o = sec.operators, g = sec.google, el = document.createElement('div'); el.className = 'card';
+    el.innerHTML = `<h2>Operators (limited access)</h2>
+      <p>Let a colleague run campaigns without seeing sending-account passwords or changing security, hosting, backups or clients. Operators can work with contacts, templates, campaigns, reports, the inbox and deliverability.</p>
+      ${!o.password_possible && !g.enabled ? '<p class="hint">Turn on the admin password or Google sign-in above first.</p>' : ''}
+      ${o.password_possible ? (o.password_env ? '<p class="hint">The operator password is set by <code>MAILPILOT_OPERATOR_PASSWORD</code> on the server. Change it there.</p>' : `<div class="field"><label>Operator password ${o.password_set ? '<span class="hint">(on: type a new one to change it)</span>' : '<span class="hint">(10+ characters, different from your admin password)</span>'}</label><input type="password" id="op-pw" autocomplete="new-password"></div>
+        <div class="row"><button class="primary" id="op-save">${o.password_set ? 'Change operator password' : 'Turn on operator password'}</button>${o.password_set ? '<button class="danger" id="op-off">Turn off</button>' : ''}</div>`) : ''}
+      ${g.enabled ? `<div class="field"><label>Google operators <span class="hint">(people from the sign-in list above who get limited access: one email, or <code>@company.com</code>, per line)</span></label><textarea id="op-g" rows="3" ${o.google_env ? 'readonly' : ''}>${esc(o.google)}</textarea></div>${o.google_env ? '<p class="hint">Set by <code>MAILPILOT_GOOGLE_OPERATORS</code> on the server.</p>' : '<div class="row"><button id="op-gsave">Save operators</button></div>'}` : ''}
+      <p class="hint">Operators see every client. Share the operator password only with people you trust with your clients' contact lists. Anyone changed here is signed out and signs in again with their new access.</p>`;
+    $('#main').append(el); addPasswordToggles(el);
+    const save = guard(async (payload) => { await api('/security/operators', 'POST', payload); toast('Saved'); route(); });
+    $('#op-save', el)?.addEventListener('click', () => { const pw = $('#op-pw', el).value; if (!pw) return toast('Type the operator password first.'); save({ password: pw }); });
+    $('#op-off', el)?.addEventListener('click', () => { if (confirm('Turn off the operator password? Operators using it will be signed out.')) save({ remove_password: true }); });
+    $('#op-gsave', el)?.addEventListener('click', () => save({ google: $('#op-g', el).value }));
+  }).catch(() => {});
+
+  renderGeoCard({ $, esc, api, toast, guard, main, every });
   api('/hosting').then((h) => {
     const el = document.createElement('div'); el.className = 'card';
     const when = (ms) => (ms ? dt(ms) : 'none yet');
@@ -1096,14 +1219,15 @@ views.settings = async (op, id) => {
       [h.public_ok && h.https, h.public_ok ? (h.https ? `Public address is <b>${esc(h.url)}</b> (secure)` : `Public address <b>${esc(h.url)}</b> is not https — clients’ browsers will warn them`) : 'Public address is still <b>localhost</b>: report, approval, unsubscribe and signup links only work on this computer'],
       ...(h.public_ok ? [[h.own_domain, h.own_domain ? 'Using <b>your own domain</b> — you can move to another host later without breaking links already sent' : 'Using the host’s own address. <b>If you ever move to another host, links in emails you already sent (opens, unsubscribe, reports) would stop working.</b> Add your own domain, e.g. <code>mail.yourdomain.com</code> (see HOSTING.md)']] : []),
       [h.protected, h.protected ? 'Admin screens are protected (password or Google sign-in)' : 'No admin password yet. Online, nobody could reach the admin screens at all — set <code>MAILPILOT_ADMIN_PASSWORD</code> on the server, or a password in Security above'],
+      [h.encryption?.on, h.encryption?.on ? `Stored passwords are <b>encrypted</b> (key ${h.encryption.source === 'env' ? 'set by <code>MAILPILOT_SECRET_KEY</code> on this server' : 'kept in a file next to your data, not inside the databases or backups'})` : 'Stored passwords are not encrypted (no encryption key could be created on this server)'],
       [h.backup.days > 0, h.backup.days ? `Automatic daily backup is working (last: ${esc(h.backup.last_day)}, ${h.backup.days} day${h.backup.days > 1 ? 's' : ''} kept)` : 'No automatic backup yet (the first one is made shortly after MailPilot starts)'],
     ];
     el.innerHTML = `<h2>Go online (hosting)</h2><p>${h.platform ? `Running on <b>${esc(h.platform)}</b>.` : 'Running on this computer.'} Put MailPilot on an always-on server so clients can open report and approval links at any time. Step-by-step guide: <b>HOSTING.md</b> in the MailPilot folder.</p>
       <ul class="check-list" style="list-style:none;padding:0">${rows.map(([ok, t]) => `<li>${ok ? '✅' : '⚠️'} ${t}</li>`).join('')}
       <li>ℹ️ Data folder: <code>${esc(h.data_dir)}</code> <span class="hint">— on a server this must be on a <b>persistent disk</b>, or everything is lost when it restarts.</span></li></ul>
-      <div class="row"><button id="h-ports">Test email ports from this server</button><a class="btn" href="/api/backup">⬇ Download a backup of all clients</a></div>
+      <div class="row"><button id="h-ports">Test email ports from this server</button><a class="btn" href="/api/backup">⬇ Download a backup of all clients</a>${h.encryption?.source === 'file' ? '<a class="btn" href="/api/encryption/key">🔑 Download the encryption key</a>' : ''}</div>
       <div id="h-res" class="hint" style="margin-top:10px"></div>
-      <p class="hint">Backups contain your sending-account passwords — keep the file private.</p>
+      <p class="hint">Backups hold your sending-account passwords in encrypted form. The key is <b>not</b> in the backup, so a stolen backup file is not enough to read them. To restore on another server and keep the passwords, download the key and set it there as <code>MAILPILOT_SECRET_KEY</code>; otherwise you just type each password again. Keep the key private and separate from backups.</p>
       <hr style="border:0;border-top:1px solid var(--line);margin:16px 0">
       <h3 style="margin:0 0 6px;font-size:15px">Moving to another host, or recovering data?</h3>
       <p class="hint">You can switch hosting at any time: <b>1)</b> download a backup here, <b>2)</b> set MailPilot up on the new host (HOSTING.md), <b>3)</b> open it, go to this card and restore the backup. Your clients, contacts, campaigns, reports and approval history come with it. The new server keeps its own sign-in settings and public address.</p>
@@ -1127,11 +1251,55 @@ views.settings = async (op, id) => {
       out.innerHTML = r.results.map((x) => `${x.ok ? '✅' : '❌'} ${esc(x.label)} <span class="hint">${x.ok ? 'open' : esc(x.note)}</span>`).join('<br>') + `<p><b>${esc(r.advice)}</b></p>`;
     });
   }).catch(() => {});
+
+  Promise.all([api('/keys'), api('/outhooks'), api('/settings'), api('/workspaces')]).then(([keys, hk, set, ws]) => {
+    const el = document.createElement('div'); el.className = 'card';
+    const base = (set.base_url || location.origin).replace(/\/$/, '');
+    const client = (ws.workspaces.find((w) => String(w.id) === String(ws.current)) || {}).name || 'this client';
+    const NAMES = { subscribed: 'Someone subscribes', unsub: 'Someone unsubscribes', tag_added: 'A tag is added to someone', list_join: 'Someone joins a list', open: 'An email is opened', click: 'A link is clicked', bounce: 'An email bounces', complaint: 'Someone reports spam', approval: 'Your client approves or asks for changes', campaign_sent: 'A campaign finishes sending', erased: 'A contact is erased' };
+    const DEF = ['subscribed', 'unsub', 'tag_added', 'bounce', 'complaint', 'approval', 'campaign_sent'];
+    const draw = (keys, hk) => {
+      el.innerHTML = `<h2>Connect other tools</h2><p>Let a website form, Zapier or Make add contacts to MailPilot, and be told when something happens. Everything here belongs to <b>${esc(client)}</b> only.</p>
+        <h3 style="font-size:15px;margin:14px 0 6px">API keys</h3>
+        ${keys.length ? `<table><tr><th>Name</th><th>Key starts with</th><th>Last used</th><th></th></tr>${keys.map((k) => `<tr><td><b>${esc(k.name)}</b></td><td><code>${esc(k.prefix)}…</code></td><td>${k.last_used ? dt(k.last_used) : '<span class="hint">never</span>'}</td><td><button class="small danger" data-kdel="${k.id}">Revoke</button></td></tr>`).join('')}</table>` : '<p class="hint">No keys yet.</p>'}
+        <div class="row" style="margin:8px 0"><input id="k-name" placeholder="Name, e.g. Website signup form" style="max-width:300px"><button class="primary" id="k-new">Create key</button></div>
+        <details><summary class="hint"><b>How to use the API</b></summary><div class="hint" style="margin-top:8px;line-height:1.6">
+          Send a request with your key. For example, to add (or update) a person from a website form:
+          <pre class="code">curl -X POST ${esc(base)}/api/v1/contacts \\
+  -H "Authorization: Bearer YOUR_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"email":"jane@example.com","first_name":"Jane","tags":["website"],"lists":["Website signups"],"create_lists":true}'</pre>
+          <b>Available:</b> <code>POST /api/v1/contacts</code> (add or update: email, first_name, last_name, tags, fields, lists, create_lists) · <code>GET /api/v1/contacts?email=…</code> · <code>POST /api/v1/contacts/tags</code> (add, remove) · <code>POST /api/v1/unsubscribe</code> · <code>GET /api/v1/lists</code> · <code>GET /api/v1/ping</code>.<br>
+          People who unsubscribed, bounced or were erased cannot be added back. Up to 120 requests a minute per key. Adding a tag or a list can start an automation. In Zapier or Make, use a “Webhooks → POST” step with the same address, header and JSON.</div></details>
+        <h3 style="font-size:15px;margin:18px 0 6px">Webhooks <span class="hint">— MailPilot tells your tool when something happens</span></h3>
+        ${hk.hooks.length ? `<table><tr><th>Name</th><th>Sends to</th><th>When</th><th>Last delivery</th><th></th></tr>${hk.hooks.map((h) => `<tr><td><b>${esc(h.name || 'Webhook')}</b>${h.active ? '' : ' <span class="badge draft">paused</span>'}</td><td><code style="word-break:break-all">${esc(h.url)}</code></td><td class="hint">${h.events.map((e) => esc(NAMES[e] || e)).join(', ')}</td><td class="hint">${h.last_status ? (/^OK/.test(h.last_status) ? '✅ ' : '⚠️ ') + esc(h.last_status) + (h.last_at ? '<br>' + dt(h.last_at) : '') : 'nothing yet'}</td><td><button class="small" data-htest="${h.id}">Test</button> <button class="small" data-hpause="${h.id}">${h.active ? 'Pause' : 'Resume'}</button> <button class="small ghost" data-hsec="${h.id}">Secret</button> <button class="small danger" data-hdel="${h.id}">Delete</button></td></tr>`).join('')}</table>` : '<p class="hint">No webhooks yet.</p>'}
+        <div class="field" style="margin-top:10px"><label>Add a webhook</label><div class="row"><input id="h-name" placeholder="Name (optional)" style="max-width:200px"><input id="h-url" placeholder="https://hooks.example.com/…" style="flex:1;min-width:240px"></div>
+          <div class="chips" id="h-ev" style="margin-top:8px">${hk.events.map((e) => `<span class="chip ${DEF.includes(e) ? 'on' : ''}" data-e="${e}">${esc(NAMES[e] || e)}</span>`).join('')}</div>
+          <div class="hint">Opens and clicks can be very frequent, so they are off unless you pick them. Every delivery is signed so your tool can check it came from MailPilot.</div><div class="row" style="margin-top:8px"><button class="primary" id="h-add">Add webhook</button></div></div>
+        <details><summary class="hint">Checking the signature</summary><div class="hint" style="margin-top:6px">Each request has the header <code>X-MailPilot-Signature: sha256=…</code>, an HMAC-SHA256 of the raw request body using the webhook’s secret. <code>X-MailPilot-Delivery</code> is the same on retries, so you can ignore repeats. If your tool does not answer with a 2xx code, MailPilot tries again up to three more times.</div></details>`;
+      $$('[data-kdel]', el).forEach((b) => b.onclick = guard(async () => { if (confirm('Revoke this key? Anything using it will stop working immediately.')) { await api('/keys/' + b.dataset.kdel, 'DELETE'); draw(await api('/keys'), hk); } }));
+      $('#k-new', el).onclick = guard(async () => {
+        const r = await api('/keys', 'POST', { name: $('#k-name', el).value });
+        const m = modal(`<h2>Your new key</h2><p>Copy it now. <b>For your safety it is shown only this once</b> — if you lose it, revoke it and make another.</p><div class="row"><input id="nk" readonly value="${esc(r.key)}" style="flex:1;min-width:260px;font-family:monospace"><button class="primary" id="nk-c">Copy</button></div><div class="row" style="margin-top:12px"><button id="nk-x">Done</button></div>`);
+        $('#nk-c', m.el).onclick = () => { navigator.clipboard?.writeText(r.key); toast('Key copied'); }; $('#nk-x', m.el).onclick = m.close;
+        draw(await api('/keys'), hk);
+      });
+      $('#h-ev', el).onclick = (e) => e.target.dataset.e && e.target.classList.toggle('on');
+      $('#h-add', el).onclick = guard(async () => { await api('/outhooks', 'POST', { name: $('#h-name', el).value, url: $('#h-url', el).value, events: $$('#h-ev .on', el).map((c) => c.dataset.e) }); toast('Webhook added'); draw(keys, await api('/outhooks')); });
+      $$('[data-hdel]', el).forEach((b) => b.onclick = guard(async () => { if (confirm('Delete this webhook?')) { await api('/outhooks/' + b.dataset.hdel, 'DELETE'); draw(keys, await api('/outhooks')); } }));
+      $$('[data-hpause]', el).forEach((b) => b.onclick = guard(async () => { const h = hk.hooks.find((x) => x.id == b.dataset.hpause); await api('/outhooks/' + h.id, 'PUT', { url: h.url, events: h.events, name: h.name, active: !h.active }); draw(keys, await api('/outhooks')); }));
+      $$('[data-htest]', el).forEach((b) => b.onclick = guard(async () => { const r = await api(`/outhooks/${b.dataset.htest}/test`, 'POST'); toast(r.ok ? 'Test delivered ✓' : 'Test failed: ' + (r.message || 'the receiver answered ' + r.status), !r.ok); draw(keys, await api('/outhooks')); }));
+      $$('[data-hsec]', el).forEach((b) => b.onclick = () => { const h = hk.hooks.find((x) => x.id == b.dataset.hsec); const m = modal(`<h2>Signing secret</h2><p class="hint">Use this to check the signature of each delivery. Keep it private.</p><div class="row"><input readonly value="${esc(h.secret)}" style="flex:1;min-width:260px;font-family:monospace"><button class="primary" id="sc-c">Copy</button></div><div class="row" style="margin-top:12px"><button id="sc-x">Close</button></div>`); $('#sc-c', m.el).onclick = () => { navigator.clipboard?.writeText(h.secret); toast('Copied'); }; $('#sc-x', m.el).onclick = m.close; });
+    };
+    draw(keys, hk);
+    $('#main').append(el);
+  }).catch(() => {});
   $('#main').insertAdjacentHTML('beforeend', `<div class="card"><h2>Run in the background (Windows)</h2><p class="hint" style="margin-top:-6px">Scheduled campaigns and automations only send while MailPilot is running. In the MailPilot folder:</p>
     <ul><li><code>install-background.bat</code> — starts MailPilot hidden every time you sign in to Windows (no window to keep open). Open it from the browser at <code>http://localhost:${s.port}</code>.</li>
     <li><code>stop-mailpilot.bat</code> — stops it. <code>remove-background.bat</code> — stops it and removes the auto-start.</li></ul>
     <p class="hint">Your computer must be on (and not asleep) for emails to send. Anything that came due while it was off sends when it next starts. Logs: <code>data\server.log</code>.</p></div>`);
-  $('#s-save').onclick = guard(async () => { await api('/settings', 'PUT', { company_address: $('#s-addr').value, base_url: $('#s-base').value, alert_email: $('#s-alert').value }); toast('Saved'); });
+  $('#s-save').onclick = guard(async () => { await api('/settings', 'PUT', { company_address: $('#s-addr').value, base_url: $('#s-base').value }); toast('Saved'); });
+  settingsApi.mount(op);
   $('#s-add').onclick = () => accountModal();
   $$('[data-e]').forEach((b) => b.onclick = () => accountModal(cache.accounts.find((a) => a.id == b.dataset.e)));
   $$('[data-t]').forEach((b) => b.onclick = guard(async () => { b.textContent = '…'; const r = await api(`/accounts/${b.dataset.t}/test`, 'POST'); b.textContent = 'Test'; toast(r.message, !r.ok); }));
@@ -1157,7 +1325,9 @@ function connFields(a) {
   if (a.type === 'sink') return '';
   const imap = `<details style="margin:12px 0"><summary><b>Incoming mail (IMAP) — to read mail in Inbox and catch bounces</b></summary><div class="two" style="margin-top:8px"><div class="field"><label>IMAP server</label><input data-f="imap_host" value="${esc(a.imap_host)}" placeholder="imap.example.com"></div><div class="field"><label>IMAP port</label><input data-f="imap_port" type="number" value="${a.imap_port || 993}"></div></div><div class="two"><div class="field"><label>IMAP username</label><input data-f="user" value="${esc(a.user)}"></div><div class="field"><label>IMAP password</label><input data-f="pass" type="password" value="${esc(a.pass)}"></div></div></details>`;
   const key = (label, hint) => `<div class="field"><label>${label}</label><input data-f="pass" type="password" value="${esc(a.pass)}" autocomplete="new-password">${hint ? `<div class="hint">${hint}</div>` : ''}</div>`;
+  if (a.type === 'brevo') return key('Brevo API key (v3)') + '<div class="hint">Inbox / bounce reading by IMAP is not available for this provider; use the webhook in Settings.</div>';
   if (a.type === 'sendgrid') return key('SendGrid API key') + '<div class="hint">Inbox / bounce reading by IMAP is not available for this provider; use the webhook in Settings.</div>';
+  if (a.type === 'zeptomail') return `<div class="two"><div class="field"><label>Account region</label><select data-f="host">${[['com', 'Global (.com)'], ['eu', 'Europe (.eu)'], ['in', 'India (.in)'], ['com.au', 'Australia (.com.au)'], ['jp', 'Japan (.jp)'], ['ca', 'Canada (.ca)'], ['sa', 'Saudi Arabia (.sa)']].map(([v, l]) => `<option value="${v}" ${(a.host || 'com') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div>` + key('Send Mail token', 'Transactional emails only. Zoho does not allow newsletters or promotions on ZeptoMail.') + '<div class="hint">Inbox / bounce reading by IMAP is not available for this provider; use the webhook in Settings.</div>';
   if (a.type === 'mailgun') return `<div class="two"><div class="field"><label>Sending domain</label><input data-f="host" value="${esc(a.host)}" placeholder="mg.yourdomain.com"></div><div class="field"><label>Region</label><select data-f="user"><option value="us" ${a.user !== 'eu' ? 'selected' : ''}>US</option><option value="eu" ${a.user === 'eu' ? 'selected' : ''}>EU</option></select></div></div>` + key('Mailgun API key');
   if (a.type === 'ses') return `<div class="two"><div class="field"><label>AWS region</label><input data-f="host" value="${esc(a.host)}" placeholder="us-east-1"></div><div class="field"><label>Access key ID</label><input data-f="user" value="${esc(a.user)}"></div></div>` + key('Secret access key');
   return `<div class="two"><div class="field"><label>SMTP server</label><input data-f="host" value="${esc(a.host)}" placeholder="smtp.example.com"></div><div class="field"><label>Port</label><input data-f="port" type="number" value="${a.port || ''}"></div></div>
@@ -1198,11 +1368,11 @@ function accountModal(acc) {
     $('#a-pre', m.el)?.addEventListener('click', (e) => {
       const k = e.target.dataset.k; if (!k) return; collect();
       const p = PRESETS[k]; Object.assign(a, { type: p.type || 'smtp', _p: k, _hint: p.hint }, ...[p].map(({ hint, type, ...r }) => r));
-      if (!a.name || a.name === 'Test sink (practice mode)') a.name = p.name; draw();
+      if (!a.name || a.name === 'Test mode (sandbox)') a.name = p.name; draw();
     });
     $('#a-ok', m.el).onclick = guard(async () => {
       collect(); if (a.type === 'sink') { a.from_email ||= 'test@mailpilot.local'; a.from_name ||= 'MailPilot Test'; }
-      const body = { ...a }; delete body._test; delete body._p; delete body._hint; delete body._found; delete body._alt; delete body._det; delete body.id; delete body.created_at;
+      const body = { ...a }; delete body._test; delete body._p; delete body._hint; delete body._found; delete body._alt; delete body._det; delete body._restored; delete body.id; delete body.created_at;
       let saved = acc;
       if (acc) await api('/accounts/' + acc.id, 'PUT', body); else saved = await api('/accounts', 'POST', body);
       if (body.type === 'sink') { m.close(); route(); return; }
@@ -1232,12 +1402,29 @@ function accountModal(acc) {
     draw();
   };
   const collect = () => $$('[data-f]', m.el).forEach((i) => { const k = i.dataset.f; a[k] = i.type === 'checkbox' ? +i.checked : i.type === 'number' ? Number(i.value) : i.value; });
+  // ---- draft: what you typed is kept if the window closes by accident. The password is never stored.
+  const DK = 'draft.account.' + (acc ? acc.id : 'new');
+  const saveDraft = () => { try { collect(); const { pass, _test, _found, _alt, _hint, ...rest } = a; store.set(DK, { t: Date.now(), a: rest, hint: _hint || '' }); } catch {} };
+  const d = store.get(DK, null);
+  if (d && Date.now() - d.t < 7 * 86400000) { Object.assign(a, d.a); if (d.hint) a._hint = d.hint; a._restored = true; }
+  const realClose = m.close; m.close = () => { store.set(DK, null); realClose(); };
+  const keep = debounce(saveDraft, 400);
+  m.el.addEventListener('input', keep); m.el.addEventListener('change', keep);
   draw();
+  if (a._restored) {
+    const note = document.createElement('div'); note.className = 'draft-note';
+    note.innerHTML = '<span>↩ Your earlier, unsaved changes were put back. Type the password again.</span><button type="button" class="small ghost">Start fresh</button>';
+    m.el.prepend(note);
+    $('button', note).onclick = () => { store.set(DK, null); m.close(); accountModal(acc); };
+  }
 }
 
+try { const g = sessionStorage.getItem('mp_goto'); if (g) { sessionStorage.removeItem('mp_goto'); location.hash = g; } } catch {}
 route();
 api('/security').then((sec) => {
   if (!sec.signed_in) return;
+  window.__mpRole = sec.role || 'admin';
+  if (window.__mpRole === 'operator') { const n = document.createElement('div'); n.className = 'hint'; n.style.cssText = 'margin:0 0 8px 6px'; n.textContent = 'Signed in as an operator. The admin manages sending accounts, security, hosting, backups and clients.'; $('.side-foot').before(n); }
   const b = document.createElement('button'); b.className = 'small ghost'; b.textContent = '⎋ Sign out' + (sec.email ? ' (' + sec.email + ')' : ''); b.style.cssText = 'margin:0 0 8px 6px;text-align:left;white-space:normal';
   b.onclick = async () => { await fetch('/api/logout', { method: 'POST' }); location.href = '/login'; };
   $('.side-foot').before(b);

@@ -60,6 +60,8 @@ You can move whenever you like (cheaper, closer to your clients, a different cou
 5. **Check:** open a client's report link and the Reports page; send yourself a test email; check opens and unsubscribe.
 6. **Only then** switch the old host off. (If you did not use your own domain, **keep the old host running** or old links will break. This is why section 1 matters.)
 
+**Encrypted passwords and moving:** sending-account passwords are encrypted, and the key is not in the backup. To keep them when you move, download the key (Settings → Hosting & backup → *Download the encryption key*) and set it on the new server as `MAILPILOT_SECRET_KEY` *before* you restore the backup. If you don't, the accounts simply ask you to type each password again. On a host with a persistent disk the key file is kept with your data automatically.
+
 What stays the same on the **new** server, and is *not* copied over from the backup: the admin password (`MAILPILOT_ADMIN_PASSWORD`), Google sign-in settings and the list of people who signed in, and the public web address. Things that depend on the address and need updating if it changed:
 - **Google sign-in:** add the new `https://…/auth/google/callback` in Google Cloud.
 - **Bounce/complaint webhooks** (SendGrid, Mailgun, Amazon SES): paste the new webhook address from Settings → Bounce & complaint webhooks.
@@ -121,3 +123,7 @@ Good for a quick demo only. Links stop working whenever your computer is off, an
 - **Links in emails go to `localhost`:** set **Settings → Public web address** (it is filled in automatically on Render and Fly).
 - **A restore says the file is not valid:** use the `.tar.gz` file from "Download a backup", not a single database file.
 - **Health check:** `https://your-address/healthz` should show `{"ok":true}`.
+
+## Locations on a server
+
+The optional location database (Settings → Connections → Locations) is saved in the data folder under `geo/`. The city file needs about 125 MB of disk, so on a small plan choose the country-only file (about 8 MB), or make sure the persistent disk has room. It is read from disk a few kilobytes at a time, so it does not use much memory. It is not part of backups (you can download it again in one click), and it is not touched by a restore. To use your own MaxMind GeoLite2 file instead, upload it to the server and set `MAILPILOT_GEO_DB` to its path.

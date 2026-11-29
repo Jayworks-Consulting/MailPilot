@@ -37,45 +37,76 @@ function bars(vals, labels, hi) {
   return `<div class="rp-bars">${vals.map((v, i) => `<div class="b ${i === hi ? 'hi' : ''}" title="${esc(labels[i])}: ${v} opens"><i style="height:${Math.max(2, (v / max) * 100)}%"></i><span>${esc(labels[i])}</span></div>`).join('')}</div>`;
 }
 
-export function renderReport(d) {
-  const c = d.current, p = d.previous, hasPrev = p.sent > 0, b = d.brand || {};
-  const kpi = (label, value, sub, dl) => `<div class="rp-kpi"><span>${label}</span><b>${value}</b>${sub ? `<small>${sub}</small>` : ''}${dl || ''}</div>`;
+export const SECTIONS = [['summary', 'Your summary note'], ['kpis', 'Key numbers'], ['highlights', 'Highlights'], ['tips', 'Suggested next steps'], ['chart', 'Activity over time'], ['campaigns', 'Campaigns table'], ['automations', 'Automated emails'], ['links', 'Most clicked links'], ['list', 'List health'], ['times', 'When contacts read']];
+const tintOf = (hex) => { const n = parseInt(String(hex).slice(1), 16), m = (v) => Math.round(v + (255 - v) * 0.7).toString(16).padStart(2, '0'); return '#' + m(n >> 16) + m((n >> 8) & 255) + m(n & 255); };
+
+/** Plain-language suggestions for what to do next, based on the numbers. */
+export function nextSteps(d) {
+  const c = d.current, p = d.previous, g = (d.brand?.style?.goals) || {}, out = [], bt = d.bestTimes, hasPrev = p.sent > 0;
+  if (!c.sent) return out;
+  const days = ['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays'];
+  if (c.bounceRate > 0.03) out.push(`The bounce rate is ${pct(c.bounceRate)}. Remove invalid addresses before the next send to protect delivery.`);
+  if (c.unsubRate > 0.005) out.push(`${pct(c.unsubRate)} of recipients unsubscribed. Try sending a little less often, or send to smaller, more relevant groups.`);
+  if (g.open_rate && c.openRate * 100 < g.open_rate) out.push(`The open rate (${pct(c.openRate)}) is below the ${g.open_rate}% goal. Test a shorter, more specific subject line.`);
+  else if (c.sent >= 100 && c.openRate < 0.15) out.push(`Opens are low (${pct(c.openRate)}). Try a subject-line test and a clearer sender name.`);
+  if (g.click_rate && c.clickRate * 100 < g.click_rate) out.push(`The click rate (${pct(c.clickRate)}) is below the ${g.click_rate}% goal. Use one clear button near the top of each email.`);
+  else if (c.sent >= 100 && c.clickRate < 0.01) out.push('Few recipients clicked. Make sure each email has one obvious button near the top.');
+  if (hasPrev && (p.openRate - c.openRate) * 100 > 2) out.push(`Opens fell by ${((p.openRate - c.openRate) * 100).toFixed(1)} points since the previous period. Look at what changed in your subject lines or send times.`);
+  if (bt?.enough) { const h = bt.hours.indexOf(Math.max(...bt.hours)), w = bt.weekdays.indexOf(Math.max(...bt.weekdays)); out.push(`Schedule the next send for ${days[w]} around ${hr(h)}m, when most opens happen.`); }
+  if (!d.list.newContacts) out.push('No new contacts joined this period. Put a signup form on the website to keep the list growing.');
+  if (!d.automations.length) out.push('Set up a welcome email that sends automatically to every new subscriber.');
+  if (d.topLinks[0]) out.push(`“${d.topLinks[0].url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 50)}” was the most clicked link. Feature that topic again.`);
+  return out.slice(0, 5);
+}
+
+export function renderReport(d, opts = {}) {
+  const c = d.current, p = d.previous, b = d.brand || {}, st = b.style || {}, goals = st.goals || {};
+  const sec = (k) => st.sections?.[k] !== false;
+  const compare = opts.compare ?? st.compare !== false, hasPrev = compare && p.sent > 0;
+  const accent = /^#[0-9a-f]{6}$/i.test(st.accent || '') ? st.accent : '';
+  const goal = (v, target, up) => { if (!target) return ''; const ok = up ? v * 100 >= target : v * 100 <= target; return `<small class="rp-goal ${ok ? 'ok' : 'miss'}">Goal ${up ? '' : 'under '}${target}% ${ok ? '✓ met' : up ? '✗ not yet' : '✗ over'}</small>`; };
+  const kpi = (label, value, sub, dl, gl) => `<div class="rp-kpi"><span>${label}</span><b>${value}</b>${sub ? `<small>${sub}</small>` : ''}${compare ? dl || '' : ''}${gl || ''}</div>`;
   const empty = !c.sent;
   const bt = d.bestTimes;
   const topH = bt.hours.indexOf(Math.max(...bt.hours)), topD = bt.weekdays.indexOf(Math.max(...bt.weekdays));
+  const so = opts.sort || { key: 'sent_at', dir: -1 }, arrow = (k) => (so.key === k ? (so.dir > 0 ? ' ▲' : ' ▼') : '');
+  const camps = [...d.campaigns].sort((x, y) => (typeof x[so.key] === 'string' ? String(x[so.key]).localeCompare(y[so.key]) : (x[so.key] ?? 0) - (y[so.key] ?? 0)) * so.dir);
+  const th = (k, label, cls = '') => `<th class="${cls}${opts.sortable ? ' sortable' : ''}" ${opts.sortable ? `data-sort="${k}" tabindex="0" role="button"` : ''}>${label}${arrow(k)}</th>`;
+  const steps = sec('tips') ? nextSteps(d) : [];
 
-  return `
+  return `<div class="rp-in" ${accent ? `style="--acc:${accent};--acc2:${tintOf(accent)}"` : ''}>
   <header class="rp-head">
-    <div>${b.logo ? `<img class="rp-logo" src="${esc(b.logo)}" alt="" referrerpolicy="no-referrer">` : ''}<div class="rp-eyebrow">Email marketing report</div>
+    <div>${b.logo ? `<img class="rp-logo" src="${esc(b.logo)}" alt="" referrerpolicy="no-referrer">` : ''}<div class="rp-eyebrow">${esc(st.title || 'Email marketing report')}</div>
       <h1>${esc(b.client || 'Your campaigns')}</h1>
       <div class="rp-period">${day(d.range.from)} – ${day(d.range.to)} <span>· ${esc(d.label)}</span></div></div>
     ${b.agency ? `<div class="rp-by">Prepared by<br><b>${esc(b.agency)}</b></div>` : ''}
   </header>
-  ${b.note ? `<section class="rp-note"><h2>Summary</h2><p>${esc(b.note).replace(/\n/g, '<br>')}</p></section>` : ''}
+  ${b.note && sec('summary') ? `<section class="rp-note"><h2>Summary</h2><p>${esc(b.note).replace(/\n/g, '<br>')}</p></section>` : ''}
   ${empty ? '<section class="rp-card"><p>No emails were sent in this period. Pick a longer period to see results.</p></section>' : `
-  <section class="rp-kpis">
-    ${kpi('Emails sent', num(c.sent), `${num(c.people)} people`, delta(c.sent, p.sent, 'count', 'up', hasPrev))}
+  ${sec('kpis') ? `<section class="rp-kpis">
+    ${kpi('Emails sent', num(c.sent), `${num(c.people)} recipients`, delta(c.sent, p.sent, 'count', 'up', hasPrev))}
     ${kpi('Delivered', num(c.delivered), pct(c.delivered / Math.max(c.sent, 1)) + ' of sent', '')}
-    ${kpi('Open rate', pct(c.openRate), `${num(c.opens)} opened`, delta(c.openRate, p.openRate, 'rate', 'up', hasPrev))}
-    ${kpi('Click rate', pct(c.clickRate), `${num(c.clicks)} clicked`, delta(c.clickRate, p.clickRate, 'rate', 'up', hasPrev))}
-    ${kpi('Unsubscribes', num(c.unsubs), pct(c.unsubRate) + ' of delivered', delta(c.unsubRate, p.unsubRate, 'rate', 'down', hasPrev))}
-    ${kpi('Bounce rate', pct(c.bounceRate), `${num(c.bounced)} bounced`, delta(c.bounceRate, p.bounceRate, 'rate', 'down', hasPrev))}
-  </section>
-  <section class="rp-card"><h2>Highlights</h2><ul class="rp-hl">${d.highlights.map((h) => `<li>${esc(h)}</li>`).join('')}</ul></section>
-  <section class="rp-card"><h2>Activity over time</h2>
+    ${kpi('Open rate', pct(c.openRate), `${num(c.opens)} opened`, delta(c.openRate, p.openRate, 'rate', 'up', hasPrev), goal(c.openRate, goals.open_rate, true))}
+    ${kpi('Click rate', pct(c.clickRate), `${num(c.clicks)} clicked`, delta(c.clickRate, p.clickRate, 'rate', 'up', hasPrev), goal(c.clickRate, goals.click_rate, true))}
+    ${kpi('Unsubscribes', num(c.unsubs), pct(c.unsubRate) + ' of delivered', delta(c.unsubRate, p.unsubRate, 'rate', 'down', hasPrev), goal(c.unsubRate, goals.max_unsub, false))}
+    ${kpi('Bounce rate', pct(c.bounceRate), `${num(c.bounced)} bounced`, delta(c.bounceRate, p.bounceRate, 'rate', 'down', hasPrev), goal(c.bounceRate, goals.max_bounce, false))}
+  </section>` : ''}
+  ${sec('highlights') ? `<section class="rp-card"><h2>Highlights</h2><ul class="rp-hl">${d.highlights.map((h) => `<li>${esc(h)}</li>`).join('')}</ul></section>` : ''}
+  ${steps.length ? `<section class="rp-card rp-tips"><h2>Suggested next steps</h2><ol class="rp-hl">${steps.map((t) => `<li>${esc(t)}</li>`).join('')}</ol></section>` : ''}
+  ${sec('chart') ? `<section class="rp-card"><h2>Activity over time</h2>
     <div class="rp-legend"><span><i class="sent"></i>Sent</span><span><i class="opens"></i>Opened</span>${d.range.bucket > 1 ? '<span class="rp-muted">each bar = 1 week</span>' : ''}</div>
-    ${chart(d.daily, d.range.bucket)}</section>
-  <section class="rp-card"><h2>Campaigns</h2>${d.campaigns.length ? `<div class="rp-scroll"><table class="rp-table"><thead><tr><th>Campaign</th><th>Sent</th><th class="n">Delivered</th><th class="n">Opened</th><th class="n">Clicked</th><th class="n">Unsubs</th><th class="n">Bounced</th></tr></thead><tbody>
-    ${d.campaigns.map((x) => `<tr><td><b>${esc(x.name)}</b><small>${esc(x.subject)}</small></td><td>${day(x.sent_at)}</td><td class="n">${num(x.delivered)}</td>
+    ${chart(d.daily, d.range.bucket)}</section>` : ''}
+  ${sec('campaigns') ? `<section class="rp-card"><h2>Campaigns</h2>${camps.length ? `<div class="rp-scroll"><table class="rp-table"><thead><tr>${th('name', 'Campaign')}${th('sent_at', 'Sent')}${th('delivered', 'Delivered', 'n')}${th('openRate', 'Opened', 'n')}${th('clickRate', 'Clicked', 'n')}${th('unsubs', 'Unsubs', 'n')}${th('bounced', 'Bounced', 'n')}</tr></thead><tbody>
+    ${camps.map((x) => `<tr><td><b>${esc(x.name)}</b><small>${esc(x.subject)}</small></td><td>${day(x.sent_at)}</td><td class="n">${num(x.delivered)}</td>
       <td class="n"><b>${pct(x.openRate)}</b><small>${num(x.opens)}</small></td><td class="n"><b>${pct(x.clickRate)}</b><small>${num(x.clicks)}</small></td><td class="n">${num(x.unsubs)}</td><td class="n">${num(x.bounced)}</td></tr>`).join('')}
-    </tbody></table></div>` : '<p class="rp-muted">No campaigns were sent in this period.</p>'}</section>
-  ${d.automations.length ? `<section class="rp-card"><h2>Automated emails</h2><div class="rp-scroll"><table class="rp-table"><thead><tr><th>Automation</th><th class="n">Delivered</th><th class="n">Opened</th><th class="n">Clicked</th></tr></thead><tbody>
+    </tbody></table></div>` : '<p class="rp-muted">No campaigns were sent in this period.</p>'}</section>` : ''}
+  ${sec('automations') && d.automations.length ? `<section class="rp-card"><h2>Automated emails</h2><div class="rp-scroll"><table class="rp-table"><thead><tr><th>Automation</th><th class="n">Delivered</th><th class="n">Opened</th><th class="n">Clicked</th></tr></thead><tbody>
     ${d.automations.map((a) => `<tr><td><b>${esc(a.name)}</b></td><td class="n">${num(a.delivered)}</td><td class="n"><b>${pct(a.openRate)}</b></td><td class="n"><b>${pct(a.clickRate)}</b></td></tr>`).join('')}</tbody></table></div></section>` : ''}
-  <div class="rp-two">
-    <section class="rp-card"><h2>Most clicked links</h2>${d.topLinks.length ? `<ol class="rp-links">${d.topLinks.map((l) => `<li><span title="${esc(l.url)}">${esc(l.url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 60))}</span><b>${num(l.people)}</b></li>`).join('')}</ol>` : '<p class="rp-muted">No link clicks yet.</p>'}</section>
-    <section class="rp-card"><h2>List health</h2><div class="rp-list"><div><b>${num(d.list.size)}</b><span>subscribers now</span></div><div><b>+${num(d.list.newContacts)}</b><span>new contacts</span></div><div><b>${num(d.list.unsubscribed)}</b><span>unsubscribed</span></div></div></section>
-  </div>
-  <section class="rp-card"><h2>When people read</h2>${bt.enough ? `<p class="rp-muted">Most opens happen on <b>${['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays'][topD]}</b> around <b>${hr(topH)}m</b>.</p>
-    <div class="rp-two"><div><h3>By hour of day</h3>${bars(bt.hours, bt.hours.map((_, i) => (i % 3 === 0 ? hr(i) : '')), topH)}</div><div><h3>By day of week</h3>${bars(bt.weekdays, WD, topD)}</div></div>` : '<p class="rp-muted">Not enough opens yet to show a pattern (needs about 20).</p>'}</section>`}
-  <footer class="rp-foot">Generated ${new Date(d.generated).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}. Rates are based on emails sent during the period. Some mail apps load images automatically or hide them, so open counts are approximate; clicks are more reliable.</footer>`;
+  ${sec('links') || sec('list') ? `<div class="${sec('links') && sec('list') ? 'rp-two' : ''}">
+    ${sec('links') ? `<section class="rp-card"><h2>Most clicked links</h2>${d.topLinks.length ? `<ol class="rp-links">${d.topLinks.map((l) => `<li><span title="${esc(l.url)}">${esc(l.url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 60))}</span><b>${num(l.people)}</b></li>`).join('')}</ol>` : '<p class="rp-muted">No link clicks yet.</p>'}</section>` : ''}
+    ${sec('list') ? `<section class="rp-card"><h2>List health</h2><div class="rp-list"><div><b>${num(d.list.size)}</b><span>subscribers now</span></div><div><b>+${num(d.list.newContacts)}</b><span>new contacts</span></div><div><b>${num(d.list.unsubscribed)}</b><span>unsubscribed</span></div></div></section>` : ''}
+  </div>` : ''}
+  ${sec('times') ? `<section class="rp-card"><h2>When contacts read</h2>${bt.enough ? `<p class="rp-muted">Most opens happen on <b>${['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays'][topD]}</b> around <b>${hr(topH)}m</b>.</p>
+    <div class="rp-two"><div><h3>By hour of day</h3>${bars(bt.hours, bt.hours.map((_, i) => (i % 3 === 0 ? hr(i) : '')), topH)}</div><div><h3>By day of week</h3>${bars(bt.weekdays, WD, topD)}</div></div>` : '<p class="rp-muted">Not enough opens yet to show a pattern (needs about 20).</p>'}</section>` : ''}`}
+  <footer class="rp-foot">${st.footer ? `${esc(st.footer)}<br>` : ''}Generated ${new Date(d.generated).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}. Rates are based on emails sent during the period. Some mail apps load images automatically or hide them, so open counts are approximate; clicks are more reliable.</footer></div>`;
 }

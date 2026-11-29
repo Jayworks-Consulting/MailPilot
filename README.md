@@ -2,16 +2,56 @@
 
 Campaigns (Mailchimp-style), automations (ActiveCampaign-style) and a mail client/inbox (Thunderbird-style) in one free app that runs on your own computer.
 
+## Terms used in MailPilot
+
+MailPilot uses the same words as other email marketing and automation tools:
+
+| Term | Meaning here |
+| --- | --- |
+| **Contacts / subscribers** | The people you email. A contact is *subscribed*, *unsubscribed*, *bounced* or has *marked an email as spam* (spam complaint). |
+| **Lists, tags, segments** | Lists are groups you email together; tags are labels; segments are contacts matching rules (for example "opened none of the last 3 campaigns"). |
+| **Campaign** | One email sent (or scheduled) to a list or segment. **Recipients** are the contacts it goes to. |
+| **Automation** | Emails sent automatically from a **trigger** (joins a list, clicks a link, a date), with **wait** steps and **if/else** conditions. |
+| **Signup forms** | Forms that add **subscribers** to a list, with optional double opt-in. |
+| **Merge tags** | `{{first_name}}`-style fields that personalize each email. |
+| **Subject line, preview text (preheader)** | What shows in the inbox before the email is opened. |
+| **A/B test** | Two subject lines or versions sent to a small group; the winner goes to the rest. |
+| **Send time optimization** | Each contact gets the email at the hour they usually open. |
+| **Open rate, click rate (CTR), bounce rate, unsubscribe rate, spam complaint rate** | The standard campaign metrics. |
+| **Resend to non-openers** | A new draft for contacts who did not open (or click) a sent campaign. |
+| **Suppression list** | Addresses that are never emailed again (unsubscribes, bounces, spam complaints, invalid). |
+| **Sunset policy** | Skipping contacts who never open or click, to protect your sender reputation. |
+| **Spam score** | A pre-send check of how likely the email is to be filtered. |
+| **Sending account, SMTP / API** | The service that actually delivers the email. **Test mode (sandbox)** sends nothing and saves to the Test outbox. |
+| **Deliverability** | Whether email reaches the inbox: authentication (SPF, DKIM, DMARC), blocklists, bounce and complaint rates. |
+
 ## Start it
 Double-click **start.bat** (or run `node server.js`). It opens http://localhost:3417. Needs Node.js 22.13+.
 
 ## First 5 minutes
-1. **Settings → Add account.** Pick Gmail/Outlook/etc. (use an *app password*) or **Test sink** to practise — nothing is really sent; see results under **Inbox → Test Outbox**.
+1. **Settings → Add account.** Pick Gmail/Outlook/etc. (use an *app password*) or **Test mode (sandbox)** to practise — nothing is really sent; see results under **Inbox → Test Outbox**.
 2. **Contacts → Import.** Paste emails or a CSV (`email, first_name, last_name, company…`). Extra columns become `{{company}}`-style merge fields.
 3. **Campaigns → New.** Write in **HTML** or **Plain text**; the preview updates as you type (desktop / phone / plain-text version, preview as any contact).
 4. Send a test, then send now or schedule.
 
 **Guided tour:** the first time you open MailPilot, an animated walkthrough points out each part of the screen (a spotlight, a moving cursor and short tips). Replay it any time with **▶ Take the tour** in the left menu, use ← → to move, or press Esc to close it.
+
+## Finding your way around
+- **Home** tells you what needs doing: sign-in problems, clients who replied, campaigns waiting for approval or ready to send, what is scheduled, plus a short setup checklist for the current client.
+- **Ctrl+K** (or `/`, or the Search button) opens quick search: jump to any page, campaign, contact or client, or start an action.
+- The menu is grouped (Work, Audience, Clients, Tools). **Settings** is split into tabs; a red dot shows when a sending account cannot sign in.
+- Campaigns **save themselves** a couple of seconds after you stop typing, and when you leave the page. The status shows under the title.
+- **Esc** closes any window. The **Theme** button switches between automatic, light and dark.
+
+## Clients
+
+**Clients** is a dashboard for everyone you work for.
+
+- **At a glance:** totals across all clients (contacts, emails sent in 30 days, average open rate, sends planned this week), a **Needs you today** list (a sending account that cannot sign in, client replies to review, paused campaigns, a high bounce rate or spam complaints, each with a button that takes you to the fix), and a list of everything **going out in the next 7 days**.
+- **Each client card** shows a health label (Healthy, Needs attention, Getting started, Quiet), contacts, sent, opened and clicked for the last 30 days, last and next send, and how far along their setup is. Search, filter, sort and switch between cards and a table. Pin favourites to the top (they also come first in the switcher, which gets a search box when you have many clients).
+- **Client profile** (click a card): results and a 30-day chart, a **Get ready checklist** (brand, sending account, contacts, signup form, first campaign, reports) with a button for each step, recent campaigns, sending accounts, and details you keep for yourself (main contact, email, website, industry, private notes) that save as you type.
+- **New client:** add the contact and website, and optionally **reuse another client's templates**. Contacts, sending accounts and passwords are never copied.
+- **Archive** stops a client's sending and hides it; restore it any time. An archived client can be **deleted for good** after typing its name to confirm. The first client cannot be deleted.
 
 ## Working for several clients
 
@@ -22,6 +62,102 @@ If you run email marketing for more than one company, give each one their own **
 - **Archive** a client to stop its sending and hide it (nothing is deleted); restore it any time.
 - Each client has its own folder inside `data/workspaces/`; your original data is the first client ("Main workspace" - rename it).
 - Sign-in settings (admin password, Google sign-in) and the public web address are shared across all clients.
+
+## Analytics
+
+**Analytics** (in the menu under Work) is where you find out what is working. It answers four questions: how did it do, how does that compare with before, what should I change, and when should I send.
+- **Choose what to look at:** any period (7 days to 12 months, this or last month, or your own dates), all email or only campaigns or only automations, or one single campaign or automation. Tick **Compare with the period before** to see every number move up or down (red or green, whichever is good or bad for that number).
+- **Eight headline numbers**, each with a small trend line: emails sent, delivered, opened, clicked, clicked after opening, unsubscribed, bounced, spam complaints. Click one to put it on the chart.
+- **What stands out:** plain-language findings written from your own results, such as your best and weakest campaign, whether opens and clicks are rising or falling, whether subject lines with a question, a name or an emoji do better for you, whether shorter ones win, your best time to send, and warnings about bounces, complaints and unsubscribes.
+- **Over time:** an interactive chart (hover for the numbers) by hour, day or week, with the previous period as a dashed line.
+- **Campaigns compared:** every campaign side by side with open, click, click-after-open, unsubscribe and bounce rates. Click a heading to sort, search by name or subject, click a row to open the campaign. Bars turn green when a campaign beats your own average.
+- **When people read:** a weekday-by-hour map of opens or clicks in your local time, with your three best slots.
+- **Phones, computers and mail programs:** collected from the day you install this version. Apple Mail's automatic opens are flagged, so you know opens can be overstated and clicks are the surer sign.
+- **Most clicked links, readers by email provider** (gmail.com, yahoo.com…), **your audience** (how many subscribers are active, warm, cooling or cold, and how many joined and left), **delivery health** (bounces, complaints and unsubscribes against safe limits, and the reasons emails did not arrive), and **automations**.
+- **Export** the campaigns, the day-by-day numbers, top links or providers as spreadsheets, or **Print** the page to save it as a PDF. **📄 Client report** takes you to the shareable report for your client.
+- **Where in the world:** the countries and cities your readers open and click from, with a share for each. This needs a free location database, see **Locations** below.
+- How it is counted: an email counts once as opened or clicked however many times it is opened, and rates use emails delivered in the period, so they never pass 100%.
+
+## Locations (countries and cities)
+
+MailPilot can show which countries and cities your readers open from.
+- **Turn it on:** Settings → Connections → **Locations** → **Download city database** (about 125 MB) or **country-only** (about 8 MB, a good choice on a small server). It is a free file from [DB-IP](https://db-ip.com) (CC BY 4.0) that is saved in your data folder and read from there. Nothing is sent to any service, and the file stays on your own computer or server. Press **Update** now and then (it is refreshed monthly). Prefer MaxMind GeoLite2? Put its `.mmdb` file on the server and set `MAILPILOT_GEO_DB` to its path.
+- **What is kept:** only an approximate place (country, region, city) next to each open or click, and the contact's latest place. **The reader's IP address is never saved.** Switch **Record where readers are** off at any time. In some countries a place counts as personal data, so mention it in your privacy policy.
+- **Where you see it:** Analytics → **Where in the world** (countries and cities for opens and clicks); the **Contacts** page shows 📍 under each person and has a **country filter**; the contact's window shows where they last opened an email; and the contact export has country, region and city columns.
+- **What cannot be placed:** Gmail, Yahoo and Apple Mail's privacy feature open emails through their own servers, so those readers show as "not placed" (Analytics says how many). A place is approximate: usually the town, sometimes only the region.
+- Opens recorded before you installed the database have no place, and places are recorded from then on.
+
+## Home
+
+**Home** starts your day: what needs you, how things are going, and what to do next, for the client you are working in.
+
+- **Needs your attention:** one list across the whole product: a sending account that cannot sign in, paused campaigns, client approvals and change requests, sends going out today, serious deliverability problems, unread inbox messages, and other clients that need you (with a button that takes you straight to the fix). Hide any item until tomorrow with the ✕.
+- **Key numbers** for the last 7, 30 or 90 days with change since the period before and tiny charts: subscribers (and how many are new or left), emails sent, open rate, click rate, bounces. Click one to go to its detail.
+- **Activity chart** of sent and opened per day, plus what is **sending now** (with progress), what is **coming up** in the next 7 days, and **recently sent** with results.
+- **Start something:** eight shortcuts (campaign, template, one email, import, signup form, automation, inbox, reports).
+- **Set-up checklist** with a progress ring (name, account, contacts, brand, email-setup check, first campaign; then optional form, welcome automation, report sharing) that tells you the next step.
+- **At a glance:** deliverability score, signups this week, automations running, unread mail. **Suggestion of the day** (bounce rate, best day and hour to send, a welcome automation, a signup form, or a template). **Your clients** (agencies) with who needs attention.
+- **Customise:** switch any section off on this device.
+
+## Sending through Brevo, and the unsubscribe link
+
+**Brevo** (formerly Sendinblue) is a sending option next to SendGrid, Mailgun, Amazon SES and ZeptoMail. In **Settings → Sending → Add account** choose **Brevo**, paste a v3 API key (Brevo → your name → SMTP & API → API Keys), verify your sender or domain in Brevo, and press Test. The free plan allows 300 emails a day, and the account starts with that limit. If you use Brevo's "Authorized IPs", allow this computer's address. For bounces and spam complaints, add the webhook address shown in **Settings → Sending → Bounce & complaint webhooks** under Brevo → Transactional → Settings → Webhooks (tick Hard bounce, Blocked, Invalid email, Spam, Unsubscribed).
+
+**Email header & footer** (Settings → General): one panel for everything at the top and bottom of your emails, with a live preview.
+
+**Footer colour and spacing.** The footer has a **Background colour** option just like the header (works for the built footer, your own HTML and a picture). Its lines (message, links, unsubscribe, address, legal) are separate blocks with even spacing and a comfortable line height.
+
+**Copy to the client (Bcc).** Settings → Sending → *Copy to the client (Bcc)*: add up to 5 addresses and every email sent for this client (or just the first 1/3/5/10 of each campaign) also goes to them as a hidden copy. Campaigns and automations can be switched separately. A refused Bcc address never marks the contact as bounced: the email is resent without the copy and the card shows a warning.
+
+**Pictures that really show.** On the Review step of a campaign, **🖼 Check my pictures** (it also runs by itself) tests every picture: pasted-in pictures, share links (Google Drive, Dropbox), files on your own computer, dead or blocked links, pictures that are not pictures, WebP/SVG formats, plain http, and a public web address that only works on your computer. **Fix automatically** copies the pictures onto your server so they load the same everywhere and adds alt text, border and max-width. Some mail apps hide pictures until the reader taps "show images"; no sender can change that, so no tool can promise 100%.
+
+- **Header:** your logo (from your brand, or an address you give), your business name when there is no logo, a tagline, alignment, colours and a line underneath. It goes at the very top of HTML emails.
+- **Footer details:** a message, links to your website, Facebook, Instagram, X, LinkedIn, YouTube, TikTok and WhatsApp, a legal line (company name, registration number) and links to your privacy policy and terms. Plain-text emails get these lines too.
+- **Three ways to build the header and the footer:** *simple* (the logo, text and links above), *your own HTML* (paste a snippet; scripts are removed, and merge tags such as `{{first_name|friend}}` work), or *upload a picture* (a PNG, JPG, GIF or WebP banner with a description, an optional link and the width you want). MailPilot tells you whether the picture is a good size: about **1200 × 250 px** for a header or **1200 × 300 px** for a footer (it shows at 600 px wide, so it stays sharp on phones), under about 200 KB. Too small, too tall or too heavy and it says so. Pictures are kept on your server, and the address in each email is built from your public web address when it is sent. If your own footer HTML includes `{{unsubscribe_url}}`, no second unsubscribe line is added; if it does not, the usual unsubscribe lines go underneath.
+- **Unsubscribe link and address:** always included in marketing emails, because the law requires them. You choose the wording, size, colour and alignment.
+- **Switches:** header and footer details can each be on or off **for all emails** here, and **again for each campaign** in the “Header & footer” bar above the email while you write it. A campaign you do not touch follows the default. One-to-one emails from the inbox never get a header or footer.
+
+**Unsubscribe link and footer** (Settings → General): every marketing email gets an unsubscribe link at the bottom unless it already contains one. You choose the line above it, the wording of the link, alignment, size and colour, and whether your business address shows. A live preview shows the result. To put the link somewhere else, use the tag `{{unsubscribe_url}}` in a button or link (the builder has a ready-made Footer block, and the HTML editor has a footer snippet). MailPilot also sends the one-click unsubscribe signal with every campaign email, which is what makes Gmail and Yahoo show their own Unsubscribe button beside the sender name; this works through every provider, Brevo included.
+
+## Settings
+
+**Settings** is one place for everything, in seven groups on the left, with a **search box** that looks through every setting (try *password*, *backup*, *address* or *webhook*).
+
+- **General:** your business name and address (in every email footer) and public web address; **Notifications** (where alerts go, and which ones: a sending account cannot sign in, a client answers an approval, a campaign pauses itself, a campaign finishes, plus a *Send a test alert* button); **Appearance** (theme, and compact spacing to fit more on screen).
+- **Sending:** your sending accounts (with sign-in problems flagged), **Campaign defaults** (the account, open and click tracking, link tags for your website analytics and where replies go, which every new campaign starts with) and the bounce-report webhooks for SendGrid, Mailgun, ZeptoMail and Amazon SES.
+- **Security & access:** admin password and Google sign-in.
+- **Integrations:** API keys and webhooks to connect other tools.
+- **Data & privacy:** what is and is not stored, location lookups.
+- **Hosting & backup:** going online, backups and restore, running in the background.
+- **Help & about:** keyboard shortcuts, the product tour, and diagnostics you can copy when asking for help (no passwords or contact details in them).
+
+## Deliverability
+
+**Deliverability** gives you one health score (0 to 100) and a short list of what to fix first, then the tools to fix each thing, in tabs.
+
+- **Overview:** the score and four parts: *email setup* (SPF, DKIM, DMARC), *sending reputation* (bounces, spam complaints, unsubscribes over 30 days), *list quality* and *sending set-up* (a connected account, working sign-in, your business address in the footer, a public web address, no blocklist hits, warm-up, an alert email). Below it, a prioritised **Fix these first** list, each with the reason and a button that takes you to the fix.
+- **Email setup:** every domain you send from, checked for SPF, DKIM, DMARC and mail servers, with the exact record to add and a Copy button. Results are remembered and feed the score.
+- **Reputation:** the last 8 weeks of bounces, spam complaints and unsubscribes as small charts with the safe limit marked, and a week-by-week table.
+- **List health:** verify contacts (finds typos, fake domains, throwaway and role addresses) and stop emailing the invalid ones; see how many people were emailed several times and never opened or clicked, download them, or tag them “unengaged” for a win-back campaign.
+- **Sending:** daily limits, today's usage, and one-click warm-up per account; scan your inbox for bounce and complaint reports.
+- **Content check:** see the spam-risk score and fixes for a draft campaign or text you paste, and check the links in it against blocklists.
+- **Blocklists** and the **suppression list** are here too.
+- **Safety settings (per client):** choose the bounce and spam-complaint levels at which a campaign **pauses itself** (or turn that off), and optionally have campaigns **skip people who never engage** (no opens or clicks in 90, 180 or 365 days after several sends). Skipped people stay on your list.
+
+## Reports
+
+**Reports** shows one client's results for any period (7, 30 or 90 days, this or last month, this or last quarter, this year so far, any of the last 12 months, or custom dates), with a comparison to the previous period that you can switch off. Click a column in the campaigns table to sort it.
+
+- **Customise (side panel, with a live preview):**
+  - *Look:* report title, accent colour, your agency name and logo, footer text.
+  - *Sections:* switch each part on or off (summary note, key numbers, highlights, suggested next steps, chart, campaigns, automated emails, links, list health, when people read), or start from a preset (full, executive summary, campaign focus, audience focus).
+  - *Goals:* set targets for open rate, click rate, unsubscribes and bounces. The report shows whether each was met.
+  - *Note:* a few words to the client at the top.
+  - *Options:* compare by default, whether the client can choose the period on their link, and which period their link starts on.
+- **Suggested next steps:** plain-language advice based on the numbers (for example, clean the list when bounces are high, or schedule the next send for the day and hour when most opens happen).
+- **Share:** a private report link that can expire (7, 30, 90 days or a year) and shows how many times it was opened and when; the client portal; or an automatic weekly or monthly email of the report.
+- **Download:** print or save as PDF, campaigns as CSV, or the key numbers as CSV.
+- **All clients:** one page with every active client side by side for the same period: totals, each client's open, click, unsubscribe and bounce rates with change since the previous period, list growth, and whether they hit their goals. Click a client to open their report. Download it as CSV.
 
 ## Client reports
 
@@ -47,10 +183,164 @@ For client work, open a campaign's last step (**Review & send**) and press **Sen
 
 To let clients open report and approval links at any time, and to send scheduled emails while your computer is off, run MailPilot on an always-on server. **Read `HOSTING.md`** for step-by-step setup on Render, Fly.io, or a temporary free tunnel. Ready-made files are included: `Dockerfile`, `render.yaml`, `fly.toml`.
 
-- **Settings → Go online (hosting)** shows a checklist (public address, admin protection, backups) and can **test which email ports your server allows**. Most hosts block normal email ports, so send through SendGrid, Mailgun or Amazon SES when hosted.
+**More guides:** `COLLEAGUE-SETUP.md` (installing it for a colleague on Windows, Mac or online, the limited *operator* access, and the practice client), `ARCHITECTURE.md` (how it works, for a developer joining the project), and `HOSTING.md` (putting it online).
+
+- **Settings → Go online (hosting)** shows a checklist (public address, admin protection, backups) and can **test which email ports your server allows**. Most hosts block normal email ports, so send through SendGrid, Mailgun or Amazon SES when hosted (ZeptoMail works too, for automatic transactional emails).
 - **Backups and moving hosts:** a copy of every client's data is saved daily (last 7 kept), you can **download everything as one file**, and you can **restore** a backup on any MailPilot server (safety copy first, nothing changes if the file is not valid). That is how you **switch hosts at any time**: download, set up the new host, restore, point your domain at it. Use **your own domain** from the start so links in emails you already sent keep working after a move. Keep backups private: they contain your sending-account passwords.
 - Settings for the server: `MAILPILOT_ADMIN_PASSWORD` (your sign-in), `MAILPILOT_DATA` (data folder, must be a persistent disk), `HOST=0.0.0.0` and `PORT`. The public web address is picked up automatically on Render and Fly.io (or set `MAILPILOT_PUBLIC_URL`). Health check: `/healthz`.
 - Run **one** copy only.
+
+## Automations
+
+**The visual flow builder.** Open an automation and you see it drawn as a flow, from the start down to the finish.
+- **Start from a ready-made one:** Welcome series, Follow up on interest (different emails for people who clicked and people who did not), Win back quiet subscribers, Birthday wish, Thank people who click, or a blank flow. Change the words and you are done.
+- **Add steps** by pressing **＋** between any two boxes, by clicking a step in the bar at the top, or by dragging it into place. Steps: send an email, wait, **if / else**, change tags, change lists, stop.
+- **If / else splits the flow in two**: *Yes* on the left, *No* on the right, each with its own steps, and both sides meet again underneath. Branches can hold more branches. Leave a side empty if nothing should happen there.
+- **Move things by dragging the ⠿ grip** (into another branch too), duplicate with ⧉, delete with 🗑. Click any box to change it in the panel on the right: wait times with quick picks, the email's subject, “Write the email” (any format), **Send me a test**, tags, lists and the question to ask.
+- **Live numbers on each box** while it runs: how many emails went out, how many opened and clicked, and how many people are waiting at that step.
+- **It tells you what is missing** (no subject, nothing written, an unfinished question, no sending account, steps after a Stop) and will not switch on until it is fixed. **▶ Walk through** shows what one person would receive and when, including both branches.
+- **Everything saves itself.** The switch at the top turns the automation on or off. If people are part-way through when you change it, they stay on the step they were on.
+- Automations made earlier open as a flow too. The few with jumps a flow cannot show open in the classic list editor.
+
+**How it works.** Each automation has three parts:
+
+1. **Starts when…** (as many as you like): someone joins a list, gets a tag, clicks a link (any link, or one containing a word like "pricing"), opens a campaign email, or a date on their profile arrives (a birthday or renewal date, on the day or some days before or after; use `YYYY-MM-DD` or `DD/MM/YYYY`).
+2. **What happens next**, a flow of steps: send an email, wait, **if/else** (opened or clicked the previous email, has a tag, is on a list, a profile detail equals…, opened any email in the last N days), add or remove tags, add or remove from a list, or stop. An if/else can carry on, stop, or jump to a later step. Put a **wait** before an if/else so people have time to open or click.
+3. **Stops early when…** (optional): they get a tag, join a list, or click a link in the automation. People who unsubscribe always stop.
+
+Tip: "Also add people who already match" starts the automation for existing contacts. Birthdays use "go through again every year" automatically.
+
+## Contacts
+
+The Contacts page has your **lists, segments and tags on the left** and the people on the right.
+- **Lists:** click one to see who is in it. Double-click its name (or press F2, or use the **⋯** menu) to **rename** it. The menu also **merges** it into another list (forms, automations and campaigns follow), **exports** it, or **deletes** it. Deleting a list never deletes the people. List names must be unique.
+- **Selecting people:** tick some, or tick the top box and choose **Select all N that match** to act on everyone in the search or list, across every page. Then add them to a list (or a brand-new one, or *move* them), add or remove a tag, unsubscribe or resubscribe, or delete.
+- **Finding people:** search, filter by status, sort (newest, oldest, email, name, most engaged) and choose 25, 50 or 100 per page.
+
+Click any contact to see their **profile**: engagement score, a timeline of every email received, opened and clicked, the automations they are in, their lists, custom details, and private **notes**. The **score** (0 to 40) is opens plus three times clicks over the last 90 days; sort by "most engaged", and use it in segments. Filter by **tag** with the tag chips, add or remove a tag for many people at once, and rename or delete tags in bulk. For privacy requests: **Their data** downloads everything held about a person, and **Erase** removes them and all their history (their address stays on the do-not-email list unless you choose otherwise).
+
+## Managing campaigns
+- **Campaigns page:** filter by Drafts, Scheduled, Sending, Paused, Sent or Archived, search by name or subject, and sort (newest, name, recently sent, best open rate). Each row shows what it needs: **Continue** a draft, **Resume** a paused one, **Watch** a live one, or see **Results**.
+- **Rename any campaign** (even a sent one): double-click its name, or open the **⋯** menu. Inside the editor the name is the big title at the top: just click it and type.
+- **⋯ menu:** rename, duplicate, edit, analysis, pause, **archive** (hides it but keeps the results) or delete. A campaign that is sending can't be deleted until you pause it.
+- **Several at once:** tick campaigns to archive, restore or delete them together.
+- Everything you type in the editor saves itself.
+
+**The drag-and-drop builder:**
+- **Three panels:** blocks and layouts on the left, your email in the middle (it looks exactly like what people will get), settings for whatever you click on the right.
+- **Add things** by dragging them onto the email (a blue line shows where they will land) or just clicking them. Blocks: heading, text, image, button, divider, space, social links, video, menu, custom HTML and footer.
+- **Rows and columns:** drag in a layout (1, 2, 3 or 4 columns, or 30/70 and 70/30), then drop blocks into any column. Columns stack on phones by themselves; check it with the **Phone** button.
+- **Type right on the email.** Click any text to edit it. Select words to make them bold, italic, underlined, coloured, a list or a link, or to insert the person's name.
+- **Pictures:** upload from your computer (PNG, JPG, GIF or WebP, up to 5 MB), reuse them from **My pictures**, or paste an address. Uploaded pictures are hosted by MailPilot, so your readers need MailPilot to be online at a public address (Settings).
+- **Ready-made sections** (header, headline with button, features, call-to-action, testimonial, footer), and **💾 save any row** as your own section.
+- **Undo and redo**, move up/down, duplicate and delete on every block and row. Delete removes the selected block.
+- **Email design:** click an empty spot to set colours, width, font and sizes for the whole email.
+- The email is written as email-safe HTML (tables and inline styles, with Outlook support), and designs from the older, simpler builder still open.
+
+**The plain-text writer** (choose **Plain text** when you start a new email):
+- **A calm page to write on.** No toolbars, no template, no logo. **⛶ Focus mode** hides everything except the subject and the page (Esc to leave). It shows a word count and reading time.
+- **Write in Markdown style:** `**bold**`, `_italic_`, `# heading`, `- list`, `1. numbered list`, `> quote`, `[words](https://…)` for links, `---` for a line. Ctrl+B, Ctrl+I and Ctrl+K do bold, italic and link. Lists continue when you press Enter (press Enter on an empty item to end the list).
+- **Type @ to personalise.** A small menu offers first name, last name, full name, email, the unsubscribe link, and any extra details you imported (company, city…). Pick one and it is inserted as a tag such as `{{first_name|there}}`, with the fallback word (“there”) selected so you can change it. The **＠ Personalise** button does the same.
+- **Two ways to send it:** **Plain text only** (true plain text: bold and links turn into plain words, `[our site](https://x.com)` becomes `our site (https://x.com)`) or **With light formatting** (a simple note-style email where bold, links and lists work, still with no template). Both are made from the same words, and you can switch at any time.
+- **＋ Signature:** save your sign-off once, then add it to any email with one click (Shift-click to change it).
+- Switching to **HTML code** or the **Builder** keeps your light-formatting version as ordinary HTML. Switching from HTML to plain text keeps the plain-text words and replaces the design.
+
+**The HTML email editor** (choose **HTML code**, or **Upload HTML** when you start a new email):
+- A real code editor: colours, line numbers, auto-closing tags, tag and attribute suggestions (type `<` or press Ctrl+Space), matching-tag highlight, folding, find and replace (Ctrl+F), comment toggle (Ctrl+/), and unlimited undo.
+- **Upload HTML:** open an `.html` file from your computer, or drop one onto the editor. You can also paste a whole page or any piece of HTML. New emails start from a clean, responsive template instead of an empty box.
+- **✨ Format** tidies the indentation. **🧷 Inline CSS** moves `<style>` rules into each tag, because many email programs ignore `<style>` (phone-layout and hover rules stay where they must). **📐 Email template** wraps loose HTML in a full responsive page. **⬇ Download** saves your HTML as a file.
+- **＋ Snippet** inserts tested pieces: bulletproof button, picture, two columns that stack on phones, divider, space, hidden preview text, social links, footer with unsubscribe, and the first-name greeting.
+- **A checker** tells you what email programs break on, with the line number: scripts, forms, iframes and video, flexbox and grid, positioned elements, background pictures (Outlook), pictures without alt text or width, http:// pictures, empty links, unclosed tags, a missing doctype or viewport tag, and emails over 102 KB (Gmail cuts those off).
+- The live preview (desktop and phone) updates as you type. Personalisation like `{{first_name|there}}` works everywhere.
+
+**Writing and sending an email (three steps, with a ✓ when each is done):**
+1. **Who & from:** pick the sending account and the lists.
+2. **Write & preview:** a new email first asks how you want to write it: **Design it** (drag-and-drop builder), **Write HTML**, or **Plain text**. Only the tools for that format are shown: the builder has just the builder, HTML has the code box and block buttons, and plain text is a single box with no design or preview-text options. You can switch format any time, start from a template (filter by HTML, plain text or yours), and see a live preview on desktop and phone. The subject line counts characters and can include the person's name.
+3. **Review & send:** a summary of who it goes to, from where, with what subject, then a checklist, a test email to yourself, and **when** (now, or schedule with quick picks like Tomorrow 9:00). Extras (smart sending, tracking, attachments, replies and client approval) are under **More options**. You confirm once before anything is sent.
+
+## Templates
+
+**Turn a campaign into a template.** In Campaigns, open a row's **⋯** menu (or the campaign page's **More actions**, or the **Save as template** button while editing) and choose **Save as template**. It keeps the subject, preview text and the whole email, and files it under Templates › My templates in the category "My campaigns". Works for drafts and for campaigns already sent; the campaign itself is not changed.
+
+**62 ready-made emails** for the things businesses write most, each one a click away from a campaign. Open **Templates**, search or filter (B2B or B2C, designed or plain text, 12 groups), preview on desktop and phone, and choose **Use in a new campaign** or **Save to my templates**.
+
+- **What is in it:** welcome and onboarding (SaaS welcome, trial started, day-2 tips, meet your account manager); newsletters (monthly, industry digest, product roundup, founder letter); promotions (flash sale, seasonal sale, new arrivals, back in stock, abandoned cart, VIP early access, free shipping, B2B offer); sales outreach (cold intro, value-first intro, meeting request, demo invitation, referral ask, partnership); follow-ups (bump, third touch, breakup, proposal, thanks after a meeting); events and webinars; orders and bookings (confirmation, shipped, appointment and reminders); feedback (review request, NPS survey, case study, testimonial ask); win-back and retention (we miss you, trial ending, trial ended, inactive account, cancellation, rewards); billing (invoice, overdue reminder, renewal, receipt, card expiring); announcements (launch, changelog, policy, maintenance, pricing change); seasonal (holiday, new year, birthday, thank you). Outreach and follow-up templates are plain text, written like a person.
+- **Your brand:** click the brand button to set your business name, colour, logo address, website and sender name. Every template is rebuilt with them, so what you preview already looks like yours. Each client has its own brand.
+- **Fill in the brackets:** words like `[Product name]` or `[date]` are for you to replace; `{{first_name|there}}` fills in each person's name when you send.
+- **My templates:** favourite, group, rename, duplicate, search, sort by newest, name or most used, and see how often each one was used. Edit them in the same editor as campaigns. The "Start from a template" button inside campaigns and automations opens the same gallery.
+
+## Attachments, link tags, templates
+
+- **Attachments:** in a campaign's last step, an automation email, or the compose window (10 MB per file, 20 MB per email; programs like .exe are refused). Files are stored inside the client's database, so they travel with backups. Emails with attachments are filtered more often, so for big lists link to the file instead.
+- **UTM tags:** tick "Add UTM tags to every link" so the client's Google Analytics shows visits from the email. Existing tags and the unsubscribe link are never touched.
+- **Templates:** 17 ready-made starters (newsletter, welcome series, event invitation, webinar reminder, product launch, review request, birthday, "we miss you", booking confirmation and more).
+
+## Calendar
+
+See what is going out and when, as a **Month**, **Week** or **List** view (the gear sets which one opens first).
+
+- **Drag to reschedule:** drag a scheduled campaign to another day (or hour, in Week view) and confirm the time. Drag a draft from the tray under the calendar to schedule it. Phones and tablets use the Reschedule button in the details window instead.
+- **Click anything** for a details window: status, when it goes out, who will receive it, how many opened it, then open, reschedule, send back to draft, or duplicate.
+- **Click a day** to add a note (a reminder, a deadline, "Black Friday starts"), schedule a draft there, or start a new campaign. Notes can be coloured and dragged to another day. They belong to the client you are working in.
+- **Filters and summary:** switch Sent, Scheduled, Sending and Notes on or off; a line shows how many are scheduled or sent and the average open rate for what you are looking at. "All clients" shows every client together.
+- **Settings (the gear):** first view, week start (Mon/Sun/Sat), weekends on or off, 12 or 24-hour clock, colour by client or by status, row height, the hours Week view shows, the time suggested for new schedules, show or hide the drafts tray and notes.
+- **Use it in another calendar:** download an .ics file (a snapshot of the next 90 days and your notes) and import it into Google, Apple or Outlook Calendar.
+- **Keyboard:** `t` today, arrow keys previous/next, `m` `w` `l` for the views, `n` new note.
+
+## Signup forms
+
+Let people subscribe from your website. Open **Forms**, pick a ready-made start (newsletter, newsletter with a name, free download, event, waiting list), and the editor opens with a **live preview** beside it. Changes save by themselves.
+
+- **33 ready-made forms:** choose **New form**, search or filter by B2B and B2C, preview each one, and start from it. Newsletters (simple, with a name, industry, lifestyle, free guide or download); leads and sales (request a demo, contact sales, request a quote, free audit, free trial, partner application, feedback, beta access); events (webinar, conference, RSVP, class booking); offers and loyalty (10% off, birthday club, rewards club, giveaway, restock alerts, VIP list, local specials, property alerts); launches and waiting lists; preferences, community and job alerts. Each one sets the questions, wording, tags, colours and thank-you message, and you can change all of it.
+- **More kinds of question:** short answer, long answer, dropdown, pick several, date, tick box, phone. A birthday saved this way works with the birthday automation.
+- **Email me:** turn on **Alerts → Email me** and every real entry (not bots, not refused ones) is emailed to your alert address, which is ideal for demo, quote and contact forms. Set that address in Settings.
+- **Fields:** a title, a short description and a button label; first name and any questions you like (last name, phone, company, short answer, dropdown, tick box, required or not, up to 8). Answers are saved on the contact, so you can use them in emails and segments (for example `{{company}}`). Optionally add an agreement tick box (the wording and date are stored on the contact) and tags for everyone who signs up (tags can start an automation, such as a welcome series).
+- **Design:** five ready-made looks, your own colours, rounded corners, width, font, left or centred text, "email and button on one row", or no box at all so it blends into your page.
+- **After signup:** a thank-you message or a page to send them to. With confirmation emails on (double opt-in), you also choose what the confirmed page says or where it goes, and you can change the confirmation email's wording, button text and sender. Tags are added once they confirm.
+- **Add to website:** copy a one-line script that shows the form on a page (it resizes itself and shows the thank-you message without reloading), or a **pop-up** that appears after a few seconds and is not shown again for two weeks after it is closed. You can also share a plain link, or paste basic HTML and design it yourself.
+- **Results:** each form shows views, signups, the conversion rate, how many are waiting to confirm, and the latest signups. Turn a form **off** and visitors see "Signups are closed".
+- **Safe by default:** a hidden trap and a timer catch bots; there is a limit on signups per network; signing up with someone else's address never overwrites what you already know about them; people who bounced or complained are never added back.
+
+## Client reports by email, calendar, client portal
+
+- **Email this report automatically** (Reports page): every month (or week) your client gets a short summary by email with a button to the full report. Each recipient gets their own copy. Switching it on does not send for a period that already ended; use "Send me a test" to see it first. Needs a real sending account.
+- **Calendar:** what was sent, what is scheduled, and which drafts are waiting, with approval status. Tick **All clients** to see everyone at once; click an item to open it (it switches client for you).
+- **Client portal:** one private page per client showing what is **waiting for their approval**, what is coming up, what was sent recently and the headline results. Reports page, "Client portal". No password; totals only, never contact details.
+
+## Connecting other tools (API and webhooks)
+
+In **Settings → Connect other tools**, each client can have **API keys** (a website form, Zapier or Make can then add contacts, add or remove tags, unsubscribe, and read lists) and **webhooks** (MailPilot calls your URL when someone subscribes or unsubscribes, a tag is added, an email bounces, a client approves, a campaign finishes, and more; opens and clicks are available too). A key only ever sees its own client. Webhooks are signed (HMAC-SHA256), retried if your tool is down, and cannot be pointed at private networks. The API is rate-limited to 120 requests a minute per key, and people who unsubscribed can never be added back through it.
+
+## Encrypted passwords
+Sending-account passwords, webhook secrets and the Google sign-in secret are stored **encrypted** (AES-256). The key is not inside the databases or backups, so a copied database or a downloaded backup does not reveal them. It lives in `secret.key` in the data folder, or comes from the `MAILPILOT_SECRET_KEY` setting if you set one (use that on hosting platforms). Passwords saved by older versions are encrypted automatically the next time MailPilot starts, including older backup copies.
+- **Keep the key safe.** If you lose it, nothing is broken, but each account shows “type the password again”.
+- **Moving to another server:** download the key in Settings → Hosting & backup and set it on the new server as `MAILPILOT_SECRET_KEY`, then restore the backup. Or skip the key and just type the passwords again.
+- This protects stored copies. Anyone who can use your admin screens or read the whole data folder (database and key together) is not stopped by it.
+
+## Replies: reply-able or no-reply
+
+Every email (a campaign, an automation email, or a one-off email) has a **Replies** setting:
+
+- **Replies come to me** (default): the sending account's address (or its saved Reply-To).
+- **Replies go to another address**: for example the client's support inbox.
+- **No-reply**: "Reply" goes to a no-reply address (`noreply@` your sending domain, or one you choose), the email is marked as automated so out-of-office replies stay away, and the footer says replies are not monitored.
+
+Tip: inbox providers favour emails people can answer, so for marketing emails "Replies come to me" usually delivers better. Use no-reply for notices and receipts. Changing this after a client approved a campaign asks for approval again.
+
+## Inbox
+
+A three-pane mailbox: **folders** (with unread counts) on the left, the **message list** in the middle, the **reading pane** on the right (or below, or list-only, your choice).
+
+- **List:** avatars, first words of each message, day headings, stars, tick boxes for **bulk actions** (archive, delete, spam, read/unread, star, move). Replies to the same subject are **grouped into one conversation**, including what you sent.
+- **Search words:** `from:anna  to:me@x.com  subject:invoice  is:unread  is:starred  has:attachment  after:2026-10-01  before:2026-11-01`, plus the quick buttons All / Unread / Starred / Files.
+- **Reading:** reply, reply all, forward, archive, delete, spam, move to a folder, **snooze** (it disappears and comes back as unread), unsubscribe button for mailing lists, show original, print, download attachments. Pictures from the internet stay hidden until you allow them (once, or always for that sender).
+- **Writing:** Reply and Write open a plain, distraction-free writer with To / Cc / Bcc, your **signature**, an auto-saved draft, **Undo send** (5 seconds by default) and a copy kept in your Sent folder (Gmail/Outlook and similar already do that themselves).
+- **Keyboard:** `j`/`k` move, `Enter` open, `e` archive, `#` delete, `!` spam, `s` star, `r`/`a`/`f` reply/reply all/forward, `c` write, `/` search, `g` then `i`/`t`/`d`/`a` to jump to folders, `?` for the full list.
+- **New mail:** the Inbox menu item and the browser tab show the unread number, checked every few minutes (you choose), with optional desktop notifications.
+- **Inbox settings (the gear):** layout, row height, previews, grouping, when a message counts as read, picture policy and trusted senders, what Reply means, undo-send delay, refresh time, notifications, shortcuts, and per mailbox: signature and whether to keep a copy of sent mail.
+- The **Test outbox** (practice mail from a test-mode account) is still in the mailbox picker.
+
+(Tested against a test IMAP server; try it with your own mailbox before relying on it.)
 
 ## What's inside
 - HTML and plain-text emails, **drag & drop visual builder** (heading, text, image, button, 2 columns, divider, space) or raw HTML code, live preview, spam/quality checklist, 5 starter templates, saved templates
@@ -67,13 +357,13 @@ To let clients open report and approval links at any time, and to send scheduled
 3. **Warm-up mode** (per account, in Settings) — starts at ~20 emails/day and grows ~35% daily; campaigns continue automatically across days.
 4. **Auto-pause** — a campaign pauses itself if >2% bounce (after 50 emails) or spam complaints exceed 0.1%.
 5. **Bounce & complaint reader** — scans your inbox (IMAP) every 10 minutes for bounce/complaint reports and suppresses those contacts.
-6. **Suppression list** — global never-email list (unsubscribes, bounces, complaints, invalid). Imports and sends always honour it.
+6. **Suppression list** — global suppression list (unsubscribes, bounces, complaints, invalid). Imports and sends always honour it.
 
 ## Power features
 - **Send through Amazon SES, SendGrid or Mailgun** (Settings → Add account). Best for big lists: faster, and the provider manages IP reputation. Bounces/complaints flow back via the webhook URLs shown in Settings (needs a public web address).
 - **Spam risk score** in the editor and review step (rule-based estimate, ~25 checks: caps, spam phrases, link shorteners, mismatched links, image-only emails, missing address, free-mail sender…).
 - **Blocklist checks** for your domains, mail servers and every link in a campaign (Spamhaus, SpamCop, SURBL, URIBL, PSBL, UCEPROTECT, DroneBL).
-- **Smart segments** (Contacts page): rules like “opened none of my last 3 campaigns”, “clicked a link containing /pricing”, “field plan = pro”, “added in last 30 days”. Use them (or exclude them) when choosing a campaign audience.
+- **Segments** (Contacts page): rules like “opened none of my last 3 campaigns”, “clicked a link containing /pricing”, “field plan = pro”, “added in last 30 days”. Use them (or exclude them) when choosing a campaign audience.
 
 ## Smart sending, forms and background mode
 - **Auto A/B winner:** add a Subject B, then in *Review & send* tick “Auto-pick the winning subject”. A small test group gets A and B; after the wait you chose, the better opener goes to everyone else (needs reachable open tracking, otherwise A wins).
