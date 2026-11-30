@@ -38,6 +38,8 @@ import { restoreArchive } from './lib/restore.js';
 import { operatorDenied, emailInList, parseEmailList, ADMIN_ONLY_MESSAGE } from './lib/roles.js';
 import { describe as describeAction, targetName, record as recordActivity, recent as recentActivity, prune as pruneActivity } from './lib/activity.js';
 import { sendingState, isPaused, resumeSending } from './lib/clientguard.js';
+import { TEMPLATES as SURVEY_TEMPLATES, getSurvey, createSurvey, updateSurvey, setSurveyStatus, deleteSurvey, scaleOf, isValidAnswer, hasFirstQuestion, validateSubmission, saveSubmission, myAnswers, cleanSurvey, cleanTheme as cleanSurveyTheme, tooManyAnonymous, results as surveyResults, exportCsv as surveyCsv, responseCount as surveyResponses, sentCount as surveySent, publicLink, expandSurveyTags, previewBlock as surveyEmailBlock, notOpen as surveysNotOpen, QTYPES as SURVEY_QTYPES } from './lib/surveys.js';
+import * as SP from './lib/surveypage.js';
 import { buildEmail, analyze, newToken, SAMPLE_CONTACT, safeJson, esc, utmOf, footerSettings, cleanFooter, frameSettings, cleanFrame, SOCIALS } from './lib/render.js';
 import { sendMail, verifyAccount, dropTransport, friendlyError, fromHeader } from './lib/mail.js';
 import { sendTimeInfo, onAuthFailure, clearAuthError, recheckAccount, startWorker, startCampaign, notifyOwner, resolveAudience, enrollInAutomations, baseUrl, delayMs, warmupDay, warmupCap, effectiveCap, sentToday } from './lib/worker.js';
@@ -261,6 +263,27 @@ route('PUT', '/api/settings', ({ body }) => {
 // accounts
 route('GET', '/api/alerts', () => [...(isPaused() ? [{ kind: 'sending_paused', level: 'error', name: 'Sending is paused', message: sendingState().reason, at: sendingState().at }] : []), ...all("SELECT id, name, auth_error, auth_error_at, in_error FROM accounts WHERE COALESCE(auth_error,'')<>'' OR COALESCE(in_error,'')<>''")
   .flatMap((a) => [a.auth_error && { account_id: a.id, name: a.name, level: 'error', message: a.auth_error, at: a.auth_error_at }, a.in_error && { account_id: a.id, name: a.name, level: 'warn', message: 'Incoming mail: ' + a.in_error }]).filter(Boolean)]);
+// ---------- surveys (the admin side) ----------
+route('GET', '/api/surveys/templates', () => ({ templates: SURVEY_TEMPLATES, types: Object.fromEntries(Object.entries(SURVEY_QTYPES).map(([k, v]) => [k, { label: v.label, options: !!v.options }])), brand: brandKit() }));
+// the live preview in the editor: drawn from what is on screen, saved nowhere
+route('POST', '/api/surveys/preview', ({ body }) => {
+  const c = cleanSurvey(body.survey || {}), s = { ...c, id: Number(body.id) || 0, status: 'open', questions: c.questions.map((q, i) => ({ ...q, id: q.id || -(i + 1) })) };
+  return { page: SP.fullPage({ s, brand: brandKit(), action: '#', preview: true }), email: surveyEmailBlock(s, baseUrl()) };
+});
+route('GET', '/api/surveys', () => all('SELECT * FROM surveys ORDER BY id DESC').map((s) => ({ ...s, choices: safeJson(s.choices, []), responses: surveyResponses(s.id), sent: surveySent(s.id) })));
+route('POST', '/api/surveys', ({ body }) => {
+  const t = body.template ? need(SURVEY_TEMPLATES.find((x) => x.key === body.template), 'Unknown template.') : {};
+  return { id: createSurvey({ ...t, ...body, name: body.name || t.name }) };
+});
+route('GET', '/api/surveys/:id', ({ params }) => {
+  const s = need(getSurvey(params.id), 'Survey not found');
+  return { ...s, tag: `{{survey_${s.id}}}`, public_url: publicLink(baseUrl(), s.id), responses: surveyResponses(s.id), scale: scaleOf(s), preview: expandSurveyTags(`{{survey_${s.id}}}`, { base: baseUrl(), preview: true }) };
+});
+route('PUT', '/api/surveys/:id', ({ params, body }) => { updateSurvey(params.id, body); return { ok: true }; });
+route('POST', '/api/surveys/:id/status', ({ params, body }) => { setSurveyStatus(params.id, body.status); return { ok: true }; });
+route('DELETE', '/api/surveys/:id', ({ params }) => { need(getSurvey(params.id), 'Survey not found'); deleteSurvey(params.id); return { ok: true }; });
+route('GET', '/api/surveys/:id/results', ({ params, query }) => need(surveyResults(params.id, { days: Number(query.days) || 0, group: String(query.group || '') }), 'Survey not found'));
+route('GET', '/api/surveys/:id/export', ({ params }) => { const csv = need(surveyCsv(params.id), 'Survey not found'); return { __raw: csv, type: 'text/csv', filename: `survey-${params.id}-answers.csv` }; });
 route('GET', '/api/sending', () => sendingState());
 route('POST', '/api/sending/resume', ({ actor }) => { need(isPaused(), 'Sending is not paused.'); resumeSending(actor); return { ok: true }; });
 route('GET', '/api/activity', ({ query }) => ({ rows: recentActivity({ ws: Number(query.client) || 0, limit: Number(query.limit) || 200, before: Number(query.before) || 0 }), clients: listWorkspaces().map((w) => ({ id: w.id, name: w.name })) }));
@@ -500,8 +523,8 @@ route('GET', '/api/contacts/export', ({ query }) => {
   const { where, p } = contactWhere(query);
   const rows = all(`SELECT c.* FROM contacts c WHERE ${where} ORDER BY c.id`, ...p);
   const keys = [...new Set(rows.flatMap((r) => Object.keys(safeJson(r.fields, {}))))];
-  const lines = [['email', 'first_name', 'last_name', 'status', 'tags', 'country', 'region', 'city', ...keys].join(',')];
-  for (const r of rows) { const f = safeJson(r.fields, {}); lines.push([r.email, r.first_name, r.last_name, r.status, r.tags, r.country, r.region, r.city, ...keys.map((k) => f[k])].map(csvCell).join(',')); }
+  const lines = [['email', 'first_name', 'last_name', 'status', 'tags', 'country', 'region', 'city', 'signed_up_from', ...keys].join(',')];
+  for (const r of rows) { const f = safeJson(r.fields, {}); lines.push([r.email, r.first_name, r.last_name, r.status, r.tags, r.country, r.region, r.city, r.origin, ...keys.map((k) => f[k])].map(csvCell).join(',')); }
   return { __raw: lines.join('\r\n'), type: 'text/csv', filename: 'contacts.csv' };
 });
 
@@ -703,6 +726,7 @@ route('POST', '/api/campaigns/:id/send', ({ params, body }) => {
   if (!['draft', 'scheduled'].includes(c.status)) need(false, 'This campaign was already sent or is sending.');
   const n = resolveAudience(c.audience).length;
   need(n > 0, 'Your audience has no subscribed contacts. Pick a list with contacts.');
+  need(!surveysNotOpen(`${c.html} ${c.text}`).length, 'This email contains a survey that is not open yet. Open the survey first (Surveys), then send.');
   startCampaign(c.id, body.scheduled_at ? Number(body.scheduled_at) : null);
   return { ok: true, recipients: n };
 });
@@ -1758,6 +1782,19 @@ function cleanFormFields(arr) {
   return out;
 }
 const parseJ = (v, d) => (typeof v === 'string' ? safeJson(v, d) : v ?? d);
+// Where a signup came from: the tag on the link (?src=instagram). Anyone can type anything, so it is reduced to a short harmless label.
+const cleanSource = (v) => String(v ?? '').toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/-{2,}/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 40);
+// Views and signups for each place a form link was used. Views without a tag (the plain link, or a pasted embed) are what is left over.
+function sourceStats(f, totalViews) {
+  const seen = new Map(all('SELECT source, views FROM form_source_views WHERE form_id=?', f.id).map((r) => [r.source, r.views]));
+  const got = new Map(all("SELECT origin, COUNT(*) n FROM contacts WHERE source=? GROUP BY origin", 'form:' + f.id).map((r) => [r.origin || '', r.n]));
+  const tagged = [...seen.values()].reduce((a, b) => a + b, 0);
+  const rows = [...new Set(['', ...seen.keys(), ...got.keys()])].map((source) => {
+    const views = source ? seen.get(source) || 0 : Math.max(0, totalViews - tagged), signups = got.get(source) || 0;
+    return { source, views, signups, conversion: views ? Math.min(100, Math.round(signups / views * 100)) : null };
+  });
+  return rows.filter((r) => r.source || r.views || r.signups).sort((a, b) => b.signups - a.signups || b.views - a.views);
+}
 const formOut = (f) => {
   const signups = get("SELECT COUNT(*) n FROM contacts WHERE source=?", 'form:' + f.id).n, views = f.views || 0;
   return {
@@ -1765,6 +1802,7 @@ const formOut = (f) => {
     fields: parseJ(f.fields, []), style: { ...STYLE_DEF, ...parseJ(f.style, {}) }, views, signups, conversion: views ? Math.min(100, Math.round(signups / views * 100)) : null,
     subscribed: get("SELECT COUNT(*) n FROM contacts WHERE source=? AND status='subscribed'", 'form:' + f.id).n,
     pending: get("SELECT COUNT(*) n FROM contacts WHERE source=? AND status='pending'", 'form:' + f.id).n,
+    by_source: sourceStats(f, views),
   };
 };
 const formFields = ['name', 'list_id', 'double_optin', 'ask_name', 'account_id', 'button_text', 'success_message', 'redirect_url', 'confirm_subject', 'status', 'title', 'description', 'fields', 'consent_text', 'tags', 'style', 'confirm_intro', 'confirm_button', 'confirmed_message', 'confirmed_url', 'notify'];
@@ -1873,7 +1911,7 @@ if(j.redirect){try{parent.postMessage({mpForm:ref,done:1,redirect:j.redirect},'*
 var d=document.createElement('div');d.className='ok';d.setAttribute('role','status');d.textContent=j.message;f.innerHTML='';f.appendChild(d);try{parent.postMessage({mpForm:ref,done:1},'*')}catch(e){}h()
 }).catch(function(){f.submit()})})})()</script>`;
   return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(f.name || 'Signup form')}</title><style>${css}</style>
-<body><form method="post" action="${o.preview ? '#' : '/f/' + ref}" data-ref="${esc(ref)}">
+<body><form method="post" action="${o.preview ? '#' : '/f/' + ref}" data-ref="${esc(ref)}">${o.source ? `<input type="hidden" name="src" value="${esc(o.source)}">` : ''}
 ${o.note ? `<div class="err" role="alert">${esc(o.note)}</div>` : ''}${f.title ? `<h2>${esc(f.title)}</h2>` : ''}${f.description ? `<p class="desc">${esc(f.description)}</p>` : ''}
 ${body}
 <input name="website" tabindex="-1" autocomplete="off" style="position:absolute;left:-9999px" aria-hidden="true">
@@ -1905,9 +1943,9 @@ function applyFormTags(f, id) {
 }
 
 // the small script websites load to show a form inline or as a pop-up (it only adds a frame; the form itself stays on this server)
-const EMBED_JS = `(function(){var s=document.currentScript;if(!s)return;var ref=s.getAttribute('data-form'),mode=s.getAttribute('data-mode')||'inline',delay=Math.max(0,+s.getAttribute('data-delay')||5),base=new URL(s.src).origin;
+const EMBED_JS = `(function(){var s=document.currentScript;if(!s)return;var ref=s.getAttribute('data-form'),src=(s.getAttribute('data-source')||'').slice(0,40),mode=s.getAttribute('data-mode')||'inline',delay=Math.max(0,+s.getAttribute('data-delay')||5),base=new URL(s.src).origin;
 if(!/^(w\\d+-)?\\d+$/.test(ref||''))return;
-function frame(){var i=document.createElement('iframe');i.src=base+'/f/'+ref+'?embed=1';i.title='Signup form';i.setAttribute('loading','lazy');i.style.cssText='border:0;width:100%;height:260px;display:block;background:transparent;color-scheme:normal';return i}
+function frame(){var i=document.createElement('iframe');i.src=base+'/f/'+ref+'?embed=1'+(src?'&src='+encodeURIComponent(src):'');i.title='Signup form';i.setAttribute('loading','lazy');i.style.cssText='border:0;width:100%;height:260px;display:block;background:transparent;color-scheme:normal';return i}
 var fr=frame(),box;
 window.addEventListener('message',function(e){var d=e.data;if(e.origin!==base||!d||d.mpForm!==ref)return;if(d.height)fr.style.height=d.height+'px';if(d.redirect&&/^https?:\\/\\//i.test(d.redirect))setTimeout(function(){location.href=d.redirect},d.height?0:0);if(d.done&&mode==='popup')setTimeout(close,3500)});
 function close(){if(box){box.remove();box=null}try{localStorage.setItem('mpf_'+ref,String(Date.now()))}catch(e){}}
@@ -1943,8 +1981,12 @@ async function handlePublic(req, res, url) {
     if (!f) { send(res, 404, formPage('Not found', '<h2>Form not found</h2>'), 'text/html'); return true; }
     if (req.method === 'GET') {
       if (f.status === 'off') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(formPage('Closed', '<h2>Signups are closed right now.</h2><p>Please check back later.</p>')); return true; }
-      if (url.searchParams.get('preview') !== '1') run('UPDATE forms SET views=COALESCE(views,0)+1 WHERE id=?', f.id);
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(renderForm(f, { embed: url.searchParams.get('embed') === '1' })); return true;
+      const src = cleanSource(url.searchParams.get('src') || url.searchParams.get('utm_source'));
+      if (url.searchParams.get('preview') !== '1') {
+        run('UPDATE forms SET views=COALESCE(views,0)+1 WHERE id=?', f.id);
+        if (src) run('INSERT INTO form_source_views(form_id,source,views) VALUES(?,?,1) ON CONFLICT(form_id,source) DO UPDATE SET views=views+1', f.id, src);
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(renderForm(f, { embed: url.searchParams.get('embed') === '1', source: src })); return true;
     }
     if (req.method !== 'POST') { send(res, 405, 'Method not allowed', 'text/plain'); return true; }
     const raw = await readBody(req);
@@ -1960,7 +2002,7 @@ async function handlePublic(req, res, url) {
       else { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(formPage('Thank you', `<h2>${esc(f.success_message)}</h2>`)); }
       return true;
     };
-    const fail = (msg, code = 400) => { if (wantsJson) return jsonOut(code, { ok: false, error: msg }); res.writeHead(code, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(renderForm(f, { note: msg, values: data })); return true; };
+    const fail = (msg, code = 400) => { if (wantsJson) return jsonOut(code, { ok: false, error: msg }); res.writeHead(code, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(renderForm(f, { note: msg, values: data, source: cleanSource(data.src) })); return true; };
     if (f.status === 'off') return fail('Signups are closed right now.', 403);
     const email = String(data.email || '').trim().toLowerCase();
     const elapsed = Date.now() - Number(data.t || 0);
@@ -1998,7 +2040,7 @@ async function handlePublic(req, res, url) {
     if (sup && ['bounce', 'complaint', 'invalid address'].includes(sup.reason)) return done();
     if (c && ['unsubscribed', 'bounced'].includes(c.status) && !f.double_optin) return done();
     if (!c) {
-      const id = Number(run('INSERT INTO contacts(email,first_name,last_name,fields,notes,created_at,status,source) VALUES(?,?,?,?,?,?,?,?)', email, first, last, JSON.stringify(extra), consentNote, now(), f.double_optin ? 'pending' : 'subscribed', 'form:' + f.id).lastInsertRowid);
+      const id = Number(run('INSERT INTO contacts(email,first_name,last_name,fields,notes,created_at,status,source,origin) VALUES(?,?,?,?,?,?,?,?,?)', email, first, last, JSON.stringify(extra), consentNote, now(), f.double_optin ? 'pending' : 'subscribed', 'form:' + f.id, cleanSource(data.src)).lastInsertRowid);
       c = get('SELECT * FROM contacts WHERE id=?', id);
       if (!f.double_optin) { activate(id, f.list_id); applyFormTags(f, id); }
     } else {
@@ -2415,6 +2457,76 @@ function whereIs(req, ua) {
 }
 const rememberPlace = (contactId, loc) => { if (loc.country) run('UPDATE contacts SET country=?, region=?, city=? WHERE id=?', loc.country, loc.region, loc.city, contactId); };
 
+// ---------- surveys: the pages people see when they answer ----------
+// /s/<token>/<survey>            the whole survey (a shared link, or "view in browser")
+// /s/<token>/<survey>/<answer>   from an email button: shows the choice and asks to confirm. Opening it records NOTHING,
+//                                so a mail scanner that follows every link cannot invent answers.
+// /s/<token>/<survey>/more       the follow-up questions, after the first answer was confirmed
+// /s/<token>/<survey>/done       thank you
+// <token> is the reader's private email token, or "anon" for a link anyone can use. How pages look: lib/surveypage.js.
+const SURVEY_URL = /^\/s\/((?:w\d+x)?(?:[a-f0-9]+|anon))\/(\d+)(?:\/(\d+|done|more))?$/;
+const readSmall = (req, max = 40000) => new Promise((resolve, reject) => {
+  const chunks = []; let size = 0;
+  req.on('data', (c) => { size += c.length; if (size > max) { reject(new Error('Too much text.')); req.destroy(); } else chunks.push(c); });
+  req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+  req.on('error', reject);
+});
+
+async function handleSurvey(req, res, url) {
+  const m = url.pathname.match(SURVEY_URL);
+  if (!m) return false;
+  const [, tok, sid, tail] = m;
+  const brand = brandKit(), s = getSurvey(sid), plain = { name: 'Survey', theme: cleanSurveyTheme({}) };
+  const page = (html, code = 200) => { res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Referrer-Policy', 'no-referrer'); send(res, code, html, 'text/html'); return true; };
+  const notice = (sv, title, text, code = 200) => page(SP.noticePage({ s: sv || plain, brand, title, text }), code);
+  if (req.method !== 'GET' && req.method !== 'POST') return notice(s, 'Not allowed', 'That is not allowed here.', 405);
+  const origin = req.headers.origin;
+  if (req.method === 'POST' && origin && new URL(origin).host !== req.headers.host) return notice(s, 'Blocked', 'That request was blocked.', 403);
+  const anon = /anon$/.test(tok), msg = anon ? null : get('SELECT * FROM messages WHERE token=?', tok);
+  if (!s || (!anon && !msg)) return notice(s, 'Link not recognised', 'This survey link is not valid any more.', 404);
+  if (s.status !== 'open') return notice(s, s.status === 'closed' ? 'This survey is closed' : 'This survey is not open yet', 'Thank you for your interest.');
+
+  const base = `/s/${tok}/${s.id}`, contactId = msg?.contact_id || null, scale = scaleOf(s);
+  const label = (v) => scale.find((o) => o.value === v)?.label ?? '';
+  const form = async () => new URLSearchParams(await readSmall(req).catch(() => ''));
+  const answered = (value) => {                                               // tell the rest of MailPilot (segments read the stored answer; automations start here)
+    emit('survey_answered', { contact_id: contactId, survey_id: s.id, score: value });
+    if (contactId) fireTrigger('survey_answered', contactId, { survey_id: s.id, score: value });
+  };
+  const mine = () => myAnswers(s, contactId);
+  const tooMany = () => anon && tooManyAnonymous(clientIp(req));
+
+  if (!tail) {
+    if (req.method === 'GET') return page(SP.fullPage({ s, brand, action: base, mine: mine() }));
+    if (tooMany()) return notice(s, 'Slow down', 'Too many answers from your network. Please try again later.', 429);
+    const f = await form(), v = validateSubmission(s, f, 'all');
+    if (v.errors.length) return page(SP.fullPage({ s, brand, action: base, mine: mine(), form: f, errors: v.errors }), 400);
+    saveSubmission(s, { contactId, messageId: msg?.id || null, value: v.value, answers: v.answers, complete: true });
+    answered(v.value);
+    return page(SP.thanksPage({ s, brand, label: v.value != null ? label(v.value) : '' }));
+  }
+  if (/^\d+$/.test(tail)) {                                                    // an answer button in an email
+    const value = Number(tail);
+    if (!hasFirstQuestion(s) || !isValidAnswer(s, value)) return notice(s, 'Not found', 'That is not one of the answers.', 404);
+    if (req.method === 'GET') return page(SP.confirmPage({ s, brand, action: `${base}/${value}`, label: label(value) }));
+    if (tooMany()) return notice(s, 'Slow down', 'Too many answers from your network. Please try again later.', 429);
+    saveSubmission(s, { contactId, messageId: msg?.id || null, value, answers: [], complete: s.questions.length === 0 });
+    answered(value);
+    res.writeHead(303, { Location: `${base}/${s.questions.length && contactId ? 'more' : 'done'}`, 'Cache-Control': 'no-store' }); res.end(); return true;
+  }
+  if (tail === 'more') {
+    const had = mine();
+    if (!contactId || !had || !s.questions.length) { res.writeHead(303, { Location: base }); res.end(); return true; }
+    if (req.method === 'GET') return page(SP.morePage({ s, brand, action: `${base}/more`, mine: had, label: label(had.score) }));
+    const f = await form(), v = validateSubmission(s, f, 'followups');
+    if (v.errors.length) return page(SP.morePage({ s, brand, action: `${base}/more`, mine: had, form: f, errors: v.errors, label: label(had.score) }), 400);
+    saveSubmission(s, { contactId, messageId: msg.id, answers: v.answers, complete: true });
+    return page(SP.thanksPage({ s, brand, label: label(had.score) }));
+  }
+  if (tail === 'done' && req.method === 'GET') { const had = mine(); return page(SP.thanksPage({ s, brand, label: had && had.score != null ? label(had.score) : '' })); }
+  return notice(s, 'Not found', 'That page does not exist.', 404);
+}
+
 async function handleTracking(req, res, url) {
   let m;
   if ((m = url.pathname.match(/^\/t\/o\/((?:w\d+x)?[a-f0-9]+)\.gif$/))) {
@@ -2467,7 +2579,7 @@ const requestedWs = (req, url) => {
 };
 function pickWorkspace(req, url) {
   const p = url.pathname;
-  const m = p.match(/^\/(?:t\/o|t\/c|u|confirm|webhook|r|a|p|i)\/w(\d+)x/) || p.match(/^\/f\/w(\d+)-/);
+  const m = p.match(/^\/(?:t\/o|t\/c|u|s|confirm|webhook|r|a|p|i)\/w(\d+)x/) || p.match(/^\/f\/w(\d+)-/);
   if (m) { if (!workspaceExists(Number(m[1]))) throw Object.assign(new Error('Not found'), { status: 404 }); return Number(m[1]); }
   if (p.startsWith('/api/v1/')) { const id = keyWs(req.headers.authorization); return id && workspaceExists(id) ? id : 1; }
   if (!p.startsWith('/api/') || /^\/api\/(security|login|logout|workspaces)(\/|$)/.test(p)) return 1;
@@ -2497,6 +2609,7 @@ const server = http.createServer((req, res) => {
 
 async function handle(req, res, url) {
   try {
+    if (await handleSurvey(req, res, url)) return;
     if (await handleTracking(req, res, url)) return;
     if (await handleWebhook(req, res, url)) return;
     if (await handlePublic(req, res, url)) return;

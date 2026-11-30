@@ -83,7 +83,7 @@ export function initHome(h) {
     };
     const setupSteps = () => {
       const H = S.home, cur = S.cur;
-      return [[cur.name !== 'Main workspace', 'Give this client its real name', '#/clients', 'Rename “Main workspace” so you always know who you are working for.'],
+      return [[!['Main workspace', 'My first client'].includes(cur.name), 'Give this client its real name', '#/client/' + cur.id, `Rename “${cur.name}” so you always know who you are working for.`],
         [H.totals.any_accounts > 0, 'Connect a sending account', '#/settings', 'Gmail, Outlook or any email service, or a free “Test mode” to practise without sending anything real.'],
         [H.totals.contacts > 0, 'Add contacts', '#/contacts', 'Paste email addresses or import a CSV file.'],
         [H.setup.brand, 'Set your brand', '#/templates/brand', 'Your name, colour and logo make every template yours.'],

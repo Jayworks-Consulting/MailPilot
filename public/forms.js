@@ -1,5 +1,6 @@
 // Signup forms: a list of forms with their results, and an editor with a live preview, questions, design, confirmation email and embed codes.
 import { createMenu } from './ui.js';
+import { qrSvg } from './qr.js';
 import { FORM_TEMPLATES, FORM_CATEGORIES } from './formtemplates.js';
 
 export function initForms(h) {
@@ -94,13 +95,13 @@ export function initForms(h) {
     if (my !== nav()) return;
     const F = all.find((x) => String(x.id) === String(id));
     if (!F) { main.innerHTML = '<div class="card"><h2>Form not found</h2><p><a href="#/forms">Back to your forms</a></p></div>'; return; }
-    let tab = ['fields', 'design', 'after', 'email', 'embed'].includes(tab0) ? tab0 : 'fields', dirty = false, saving = false, device = 'desktop', lastBg = F.style.bg || '#ffffff', embedKind = 'inline', popupDelay = 5;
+    let tab = ['fields', 'design', 'after', 'email', 'share', 'embed'].includes(tab0) ? tab0 : 'fields', dirty = false, saving = false, device = 'desktop', lastBg = F.style.bg || '#ffffff', embedKind = 'inline', popupDelay = 5, shareSrc = 'instagram', shareCustom = '';
     const base = set.base_url, sendable = cache.accounts.filter((a) => a.type !== 'sink'), accounts = sendable.length ? sendable : cache.accounts;
 
     main.innerHTML = `<div class="fe"><div class="fe-top"><a href="#/forms" class="btn small">← Forms</a><input id="fe-name" class="fe-title" value="${esc(F.name)}" maxlength="80" aria-label="Form name">
         <span class="hint" id="fe-state">Saved</span><span class="grow"></span>
         <button class="small" id="fe-on" title="When off, the form tells visitors signups are closed"></button><a class="btn small" id="fe-open" href="/f/${esc(F.ref)}?preview=1" target="_blank" rel="noopener">↗ Open page</a></div>
-      <div class="fe-body"><div class="fe-left"><div class="tabs" id="fe-tabs" role="tablist">${[['fields', '✏️ Fields'], ['design', '🎨 Design'], ['after', '✅ After signup'], ['email', '✉️ Confirmation'], ['embed', '🔌 Add to website']].map(([k, l]) => `<button role="tab" class="tab ${k === tab ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}</div><div id="fe-pane"></div></div>
+      <div class="fe-body"><div class="fe-left"><div class="tabs" id="fe-tabs" role="tablist">${[['fields', '✏️ Fields'], ['design', '🎨 Design'], ['after', '✅ After signup'], ['email', '✉️ Confirmation'], ['share', '🔗 Share and QR'], ['embed', '🔌 Add to website']].map(([k, l]) => `<button role="tab" class="tab ${k === tab ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}</div><div id="fe-pane"></div></div>
       <div class="fe-right"><div class="row" style="gap:6px;margin-bottom:8px"><b>Preview</b><span class="grow"></span><div class="seg" id="fe-dev"><button data-d="desktop" class="on">Desktop</button><button data-d="phone">Phone</button></div></div>
         <div class="fe-frame ${device}" id="fe-fr"><iframe id="fe-pv" title="Form preview" sandbox="allow-same-origin"></iframe></div>
         <div class="card fe-stats" id="fe-stats"></div></div></div></div>`;
@@ -176,6 +177,18 @@ export function initForms(h) {
           <label>How it looks</label><div class="fe-mail"><div class="hint">Subject: ${esc(F.confirm_subject)}</div><p>Hi Sam,</p><p>${esc(F.confirm_intro).replace(/\n/g, '<br>')}</p><p style="text-align:center"><span class="fe-mb" style="background:${esc(ac)}">${esc(F.confirm_button)}</span></p><p class="hint">If you didn’t ask for this, just ignore this email — you won’t be subscribed.</p></div>
           <p class="hint">The button colour follows your form’s button colour. The links expire after 7 days.</p>`;
       },
+      share() {
+        return `${localhost(base) ? '<div class="card" style="border-color:var(--warn)">⚠ Your public web address is still <code>localhost</code>, so this link and QR code only work on this computer. Set your public address in <a href="/#/settings">Settings</a> first.</div>' : ''}
+          ${F.status === 'off' ? '<div class="card" style="border-color:var(--warn)">The form is <b>off</b>, so visitors see “Signups are closed”. Turn it on at the top of this page.</div>' : ''}
+          <p class="hint" style="margin-top:0">Make a link and a QR code for each place you will share this form. When someone signs up, MailPilot remembers where they came from, so you can see which place brings the most people.</p>
+          <label>Where will you share it?</label><div class="chips" id="sh-ch">${CHANNELS.map(([k, l]) => `<span class="chip ${shareSrc === k ? 'on' : ''}" data-src="${k}">${l}</span>`).join('')}</div>
+          ${shareSrc === 'custom' ? row('Name this place', `<input id="sh-custom" maxlength="40" value="${esc(shareCustom)}" placeholder="e.g. lekki-market-stand">`, 'Letters, numbers and dashes. This is the name your results will show.') : ''}
+          <div class="field" style="margin-top:12px"><label>Your link</label><div class="row" style="gap:6px"><input id="sh-link" readonly style="flex:1"><button class="primary" id="sh-copy">Copy</button><a class="btn" id="sh-open" target="_blank" rel="noopener">Open</a></div></div>
+          <div class="card" style="text-align:center"><div id="sh-qr" style="display:inline-block;width:240px;max-width:100%;background:#fff;border-radius:6px"></div><div class="hint" style="margin:6px 0">Point a phone camera at it to open the form.</div>
+            <div class="row" style="gap:6px;justify-content:center;flex-wrap:wrap"><button id="sh-png">⬇ Picture (PNG)</button><button id="sh-svg">⬇ Sharp file (SVG, for printing)</button><button id="sh-print">🖨 Print a sign</button></div>
+            <div class="hint" style="margin-top:8px">Make a different QR code for each place, so the results stay separate. Test it with your own phone before printing.</div></div>
+          <h3 style="margin:14px 0 4px;font-size:14px">Where your signups come from</h3><div id="sh-src" class="hint">Loading…</div>`;
+      },
       embed() {
         const kinds = [['inline', '🧩 On a page', 'The form appears right where you paste the code, and grows to fit.'], ['popup', '💬 Pop-up', 'Shows over the page after a few seconds. Closed visitors are not asked again for 2 weeks.'], ['link', '🔗 Link', 'A page of its own to share anywhere: social bio, email signature, QR code.'], ['html', '🛠 Plain HTML', 'Your own design: paste a basic form and style it yourself.']];
         return `${localhost(base) ? '<div class="card" style="border-color:var(--warn)">⚠ Your public web address is still <code>localhost</code>, so these only work on this computer. Set your public address in <a href="/#/settings">Settings</a> first.</div>' : ''}
@@ -195,11 +208,36 @@ export function initForms(h) {
       return `<form action="${u}" method="post">\n${inputs.join('\n')}\n  <button type="submit">${F.button_text}</button>\n</form>`;
     };
 
+    // ----- share links and QR codes: one tagged link per place, so the results show which place works
+    const CHANNELS = [['website', 'Website'], ['instagram', 'Instagram'], ['facebook', 'Facebook'], ['whatsapp', 'WhatsApp'], ['x', 'X (Twitter)'], ['linkedin', 'LinkedIn'], ['tiktok', 'TikTok'], ['youtube', 'YouTube'], ['email-signature', 'Email signature'], ['newsletter', 'Newsletter'], ['flyer', 'Flyer or poster'], ['event', 'Event'], ['sms', 'SMS'], ['custom', 'Something else…']];
+    const tidy = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/-{2,}/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 40);   // the same tidying the server does
+    const shareTag = () => (shareSrc === 'custom' ? tidy(shareCustom) : shareSrc);
+    const shareLink = () => `${base}/f/${F.ref}${shareTag() ? '?src=' + shareTag() : ''}`;
+    const fileOf = () => `${slug(F.name) || 'signup-form'}-${shareTag() || 'link'}-qr`;
+    const save1 = (name, blob) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); };
+    async function paintShare() {
+      const el = $('#sh-link'); if (!el) return;
+      const link = shareLink(); el.value = link; $('#sh-open').href = link + (link.includes('?') ? '&' : '?') + 'preview=1';          // opening it from here is not counted as a visit
+      try { $('#sh-qr').innerHTML = qrSvg(link, { size: 240, label: `QR code to sign up: ${F.name}` }); } catch (e) { $('#sh-qr').innerHTML = `<p class="hint" style="padding:12px">${esc(e.message)}</p>`; }
+      const fresh = await api('/forms').catch(() => all), f = fresh.find((x) => x.id === F.id) || F, box = $('#sh-src'); if (!box) return;
+      const name = (s) => (s ? esc((CHANNELS.find(([k]) => k === s) || [0, s])[1]) : 'The plain link, or a form pasted on a website');
+      box.innerHTML = f.by_source?.length
+        ? `<table style="width:100%"><tr><th style="text-align:left">Place</th><th>Visits</th><th>Signups</th><th>Signed up</th></tr>${f.by_source.map((r) => `<tr><td>${name(r.source)}</td><td style="text-align:center">${r.views}</td><td style="text-align:center"><b>${r.signups}</b></td><td style="text-align:center">${r.conversion == null ? '—' : r.conversion + '%'}</td></tr>`).join('')}</table><p class="hint" style="margin:6px 0 0">A visit is counted when the form page opens. “Signed up” is the share of visits that ended in a signup.</p>`
+        : 'Nothing yet. Share a link above, and the numbers appear here.';
+    }
+    const printSign = () => {
+      const link = shareLink(), w = window.open('', '_blank');
+      if (!w) return toast('Your browser blocked the new window. Allow pop-ups for this page, then try again.');
+      w.document.write(`<!doctype html><meta charset="utf-8"><title>${esc(F.name)}: sign</title><style>body{font-family:system-ui,Arial,sans-serif;text-align:center;margin:0;padding:40px;color:#111}h1{font-size:40px;margin:0 0 6px}p{font-size:22px;margin:6px 0}.u{font-size:15px;color:#555;word-break:break-all}svg{width:min(520px,80vw);height:auto;margin:18px auto;display:block}</style><h1>${esc(F.title || F.name)}</h1><p>Scan with your phone to sign up</p>${qrSvg(link, { size: 520, label: 'QR code' })}<p class="u">${esc(link)}</p>`);
+      w.document.close(); setTimeout(() => w.print(), 400);
+    };
+
     function draw() {
       const pane = $('#fe-pane'); if (!pane) return;
       pane.innerHTML = T[tab]();
       $$('#fe-tabs .tab').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
       paintBits();
+      if (tab === 'share') paintShare();
     }
 
     // ----- one place for every edit
@@ -207,6 +245,7 @@ export function initForms(h) {
     const val = (el) => (el.type === 'checkbox' ? el.checked : el.type === 'range' || el.type === 'number' ? Number(el.value) : el.value);
     pane.addEventListener('input', (e) => {
       const el = e.target;
+      if (el.id === 'sh-custom') { shareCustom = el.value; return paintShare(); }
       if (el.dataset.f) { const k = el.dataset.f; F[k] = k === 'list_id' || k === 'account_id' ? (el.value ? +el.value : null) : val(el); if (['ask_name', 'double_optin', 'list_id', 'account_id'].includes(k) && el.type !== 'range') return changed(true); return changed(); }
       if (el.dataset.s) { const k = el.dataset.s; F.style[k] = val(el); if (k === 'bg') lastBg = el.value; if (k === 'width') { const w = $('#fe-wv'); if (w) w.textContent = el.value + 'px at most'; } return changed(k === 'layout'); }
       if (el.id === 'fe-delay') { popupDelay = Math.max(0, Math.min(120, +el.value || 0)); return paintBits(); }
@@ -228,6 +267,15 @@ export function initForms(h) {
       const pre = t.closest('[data-pre]'); if (pre) { const v = PRESETS[pre.dataset.pre][1]; Object.assign(F.style, { bg: v.bg, text: v.text, accent: v.accent, border: v.border }); if (v.bg) lastBg = v.bg; return changed(true); }
       const gt = t.closest('[data-goto]'); if (gt) { e.preventDefault(); tab = gt.dataset.goto; return draw(); }
       if (t.id === 'fe-turn') { F.double_optin = true; if (!F.account_id) F.account_id = sendable[0]?.id || null; return changed(true); }
+      const sc = t.closest('[data-src]'); if (sc) { shareSrc = sc.dataset.src; return draw(); }
+      if (t.id === 'sh-copy') return copy($('#sh-link').value, 'Link copied. Paste it where you want people to sign up.');
+      if (t.id === 'sh-svg') return save1(fileOf() + '.svg', new Blob([qrSvg(shareLink(), { size: 1024, label: `QR code to sign up: ${F.name}` })], { type: 'image/svg+xml' }));
+      if (t.id === 'sh-png') {
+        const img = new Image(); img.onload = () => { const c = document.createElement('canvas'); c.width = c.height = 1024; const x = c.getContext('2d'); x.fillStyle = '#ffffff'; x.fillRect(0, 0, 1024, 1024); x.drawImage(img, 0, 0, 1024, 1024); c.toBlob((b) => b && save1(fileOf() + '.png', b), 'image/png'); };
+        img.onerror = () => toast('Could not make the picture. Download the SVG instead.');
+        img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(qrSvg(shareLink(), { size: 1024 })); return;
+      }
+      if (t.id === 'sh-print') return printSign();
       const kd = t.closest('[data-kind]'); if (kd) { embedKind = kd.dataset.kind; return draw(); }
       if (t.id === 'fe-copy') return copy($('#fe-code').value, 'Copied. Now paste it into your website.');
     }));

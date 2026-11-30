@@ -35,6 +35,8 @@ Environment variables are listed in `.env.example` and `HOSTING.md`. The importa
 | `lib/secrets.js` | Encryption of stored passwords and tokens |
 | `lib/backup.js`, `lib/restore.js` | Daily backups, download, restore |
 | `lib/roles.js` | Who may do what (admin and operator) |
+| `public/qr.js` | QR code generator (no dependency; runs in the browser and in tests) |
+| `lib/surveys.js` | Surveys (CSAT, NPS, pick-one): storage, the answer maths, the `{{survey_N}}` email buttons, CSV |
 | `lib/activity.js` | The activity log: what is worth recording (`ACTIONS`), recording and listing it |
 | `lib/clientguard.js` | The client-wide automatic pause (see below) |
 | `lib/netutil.js`, `lib/geo.js` | Who is on the other end of a request; approximate reader location |
@@ -68,6 +70,24 @@ Each client is a **workspace** with its **own SQLite file** (contacts, lists, ca
 3. `lib/render.js` builds each message (personalisation, header and footer, tracked links, open pixel, unsubscribe link and list headers, optional Bcc copy); `lib/mail.js` delivers through the account's provider.
 4. Opens, clicks and unsubscribes come back through the tracking routes; bounces and complaints come from provider webhooks or from `lib/bounces.js` reading the mailbox. They update contacts, suppressions and reports.
 5. The **sink** account type writes the email to a "Test outbox" instead of sending. The **practice client** (`POST /api/workspaces/sample`) uses only that, so a new person can learn without risk.
+
+## QR codes and signup sources
+- **`public/qr.js`** draws standard QR codes (byte mode, versions 1 to 10, four error-correction levels, up to 213 characters at level M; longer text throws a clear error). It is a plain ES module with no page access, so the form editor imports it in the browser and `test/qr.test.mjs` imports it in Node. There is no scanner on the build machine, so the tests prove a code is valid in three ways: the standard's published constants and worked error-correction example, the mathematical check that every error-correction block is a valid code word, and a small **independent QR reader** in the test that must recover the original text at every level, mask and size. **Scan a printed code with a phone before a big print run.**
+- **Source tags.** A form link may end in `?src=<place>` (`?utm_source=` also works). `GET /f/<form>` counts the visit per place (`form_source_views`) and writes a hidden `src` field into the form, so the tag travels with the POST (hosted page, the embed script's iframe, or a plain HTML form). A new contact stores it in `contacts.origin`; an existing contact is never relabelled. The tag goes through `cleanSource` (lowercase, `a-z 0-9 . _ -`, 40 characters), because anyone can type anything into a URL. `formOut().by_source` combines visits and signups per place; visits without a tag are the total minus the tagged ones. Previews (`?preview=1`) are never counted.
+
+## Surveys
+A survey is a **first question** that can be answered with one click from an email, plus any number of **follow-up questions** (`lib/surveys.js`, pages in `lib/surveypage.js`, screen `public/surveys.js`).
+- **Kinds:** `csat` (1 to 5), `nps` (0 to 10), `choice` (pick one) and `form` (no first question, only a list of questions). Follow-up types: rating 1-5, rating 0-10, pick one, pick several, yes/no, short text, long text; each can be required.
+- **Storage:** `surveys`, `survey_questions` (the follow-ups), `survey_responses` (one per person per survey; the first question's answer is also kept in `score`/`choice` because segments, automations, NPS and CSAT are built on it) and `survey_answers` (one row per follow-up answer).
+- **In an email:** `{{survey_12}}` is expanded by `buildEmail` into that reader's own answer buttons (`/s/<their email token>/<survey>/<answer>`), or one "Take the survey" button for a form. The buttons use the survey's colour, else the client's brand colour.
+- **Public pages:** `handleSurvey` in `server.js` routes; `lib/surveypage.js` draws. The same renderer draws the live preview in the editor (`POST /api/surveys/preview`, which saves nothing), so the preview is exactly what people get. Pages wear the client's brand kit (logo or name, colour) unless the survey sets its own colour, background, lettering and button wording. **Colours are validated as `#rrggbb` and never pasted raw**, so a hand-made colour cannot inject anything.
+- **Rules to keep:**
+  1. Opening an answer link records nothing. It shows the choice and a "Send my answer" button; only the POST records, because mail scanners follow every link.
+  2. A survey that is not open produces no buttons, and an email containing one cannot be sent (checked in `POST /api/campaigns/:id/send`). Survey links are excluded from click tracking and UTM tags.
+  3. One response per known person; answering again replaces it. The shared link (`anon`) is anonymous and rate limited per IP.
+  4. Required answers and option ranges are checked on the server (`validateSubmission`), never trusted from the page. A page that fails validation shows what the person typed again.
+  5. A question that has answers cannot change type or its number of options; removing a question removes its answers. Deleting a survey deletes its answers.
+- **Using the answers:** segments (`survey_answered`, `survey_min`, `survey_max`, ...) and an automation start (`survey_answered`, optional score range) read the first question. Results are maths over stored answers (`summarise`, `summariseQuestion`, both pure and tested), can be filtered by days and by group (promoters, detractors, satisfied...) and exported as a CSV with one column per question. No score is shown when there are no answers.
 
 ## The activity log
 `lib/activity.js` keeps `ACTIONS`, one table that says which requests are worth recording and in what words ("Deleted a list"). `server.js` calls it in **one place**, right after a handler succeeds, so a refused or failed request is never recorded as done. It stores who (Google email, or Admin / Operator for a shared password), the client, the action and a short detail (the name of the thing, read *before* the action because a deleted thing is gone afterwards). **It never stores bodies, contact details, message text or passwords.** Sign-ins, failed sign-ins, security changes, backups and the automatic pauses are recorded too. Entries live in the main database (so they are in backups), are kept about 13 months, and are admin-only (`/api/activity`, CSV export). **To log a new kind of action, add one line to `ACTIONS`.**

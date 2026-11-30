@@ -8,6 +8,7 @@ import { initAnalytics } from './analytics.js';
 import { initInbox } from './inbox.js';
 import { initCalendar } from './calendar.js';
 import { initForms } from './forms.js';
+import { initSurveys } from './surveys.js';
 import { initTemplates } from './templates.js';
 import { initClients } from './clients.js';
 import { initReports } from './reports.js';
@@ -345,7 +346,8 @@ NAV.splice(1, 0, ['clients', '🏢', 'Clients']);
 NAV.splice(3, 0, ['reports', '📊', 'Reports']);
 NAV.splice(4, 0, ['calendar', '🗓', 'Calendar']);
 NAV.push(['analytics', '📈', 'Analytics']);
-const NAV_GROUPS = [['', ['dashboard']], ['Work', ['campaigns', 'calendar', 'automations', 'analytics', 'inbox']], ['Audience', ['contacts', 'forms', 'templates']], ['Clients', ['clients', 'reports']], ['Tools', ['deliverability']]];
+NAV.push(['surveys', '📋', 'Surveys']);
+const NAV_GROUPS = [['', ['dashboard']], ['Work', ['campaigns', 'calendar', 'automations', 'analytics', 'inbox']], ['Audience', ['contacts', 'forms', 'surveys', 'templates']], ['Clients', ['clients', 'reports']], ['Tools', ['deliverability']]];
 {
   const byId = Object.fromEntries(NAV.map((n) => [n[0], n])), link = ([id, ic, label]) => `<a data-id="${id}" href="#/${id}">${ic} ${label}</a>`;
   $('#nav').innerHTML = NAV_GROUPS.map(([label, ids]) => (label ? `<div class="nav-label">${label}</div>` : '') + ids.map((id) => byId[id]).filter(Boolean).map(link).join('')).join('') + '<div class="nav-spacer"></div>' + (byId.settings ? link(byId.settings) : '');
@@ -358,6 +360,15 @@ const swatches = (sel) => `<div class="swatches">${CLIENT_COLORS.map((c) => `<bu
 function bindSwatches(el) { $$('.sw', el).forEach((b) => b.onclick = () => { $$('.sw', el).forEach((x) => x.classList.toggle('on', x === b)); el.dataset.color = b.dataset.c; }); }
 function switchClient(id) { setWs(id); history.replaceState(null, '', '#/'); location.reload(); }
 
+// the Menu button of a narrow window: opens the full menu as a list, closes again after you choose something
+{
+  const mb = $('#menu-btn'), set = (on) => { document.body.classList.toggle('nav-open', on); mb.setAttribute('aria-expanded', String(on)); mb.textContent = on ? '✕ Close' : '☰ Menu'; };
+  mb.onclick = () => set(!document.body.classList.contains('nav-open'));
+  $('#nav').addEventListener('click', (e) => { if (e.target.closest('a')) set(false); });
+  window.addEventListener('hashchange', () => set(false));
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') set(false); });
+}
+
 function applyClients(r) {
   CLIENTS = r.workspaces; if (String(r.current) !== WS) setWs(r.current);
   const cur = CLIENTS.find((c) => String(c.id) === WS) || CLIENTS[0];
@@ -368,7 +379,7 @@ function applyClients(r) {
   if (!box) { box = document.createElement('div'); box.id = 'ws-switch'; $('.brand').after(box); }
   box.innerHTML = `<button type="button" class="ws-btn" aria-haspopup="true"><i class="ws-dot"></i><span class="ws-name"><small>Working for</small><b>${esc(cur.name)}</b></span>${warn ? '<span class="ws-warn" title="Another client has a sign-in problem">!</span>' : reply ? '<span class="ws-warn info" title="A client replied to an approval request">💬</span>' : ''}<span class="ws-caret">▾</span></button>
     <div class="ws-menu" hidden>${live.length > 6 ? '<input class="ws-find" type="search" placeholder="Find a client…" aria-label="Find a client" autocomplete="off">' : ''}<div class="ws-list">${live.map((c) => `<button type="button" data-ws="${c.id}" data-n="${esc(c.name.toLowerCase())}" class="${c.id === cur.id ? 'on' : ''}"><i class="ws-dot" style="background:${esc(c.color)}"></i><span>${c.pinned ? '📌 ' : ''}${esc(c.name)}</span>${c.problems ? '<em class="ws-bad">⚠ sign-in problem</em>' : c.replies ? `<em class="ws-rep">💬 ${c.replies} ${c.replies > 1 ? 'replies' : 'reply'}</em>` : `<em>${c.contacts} contacts</em>`}</button>`).join('')}</div><hr>
-    <button type="button" data-act="new">＋ New client</button><button type="button" data-act="manage">⚙ Manage clients</button></div>`;
+    <button type="button" data-act="rename">✏️ Rename “${esc(cur.name)}”…</button><button type="button" data-act="new">＋ New client</button><button type="button" data-act="manage">⚙ Manage clients</button></div>`;
   const menu = $('.ws-menu', box), find = $('.ws-find', box);
   $('.ws-btn', box).onclick = (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; if (!menu.hidden && find) { find.value = ''; $$('[data-ws]', menu).forEach((x) => { x.hidden = false; }); setTimeout(() => find.focus(), 20); } };
   if (find) { find.onclick = (e) => e.stopPropagation(); find.oninput = () => { const q = find.value.trim().toLowerCase(); $$('[data-ws]', menu).forEach((x) => { x.hidden = !!q && !x.dataset.n.includes(q); }); }; find.onkeydown = (e) => { if (e.key === 'Enter') { const f = $$('[data-ws]', menu).find((x) => !x.hidden); if (f) f.click(); } }; }
@@ -376,6 +387,10 @@ function applyClients(r) {
     const b = e.target.closest('button'); if (!b) return;
     menu.hidden = true;
     if (b.dataset.ws) { if (b.dataset.ws !== WS) switchClient(b.dataset.ws); }
+    else if (b.dataset.act === 'rename') {
+      const n = prompt('New name for this client:', cur.name), name = (n || '').trim();
+      if (name && name !== cur.name) api('/workspaces/' + cur.id, 'PUT', { name }).then(() => { toast('Renamed'); return loadClients(); }).catch((x) => toast(x.message));
+    }
     else if (b.dataset.act === 'new') newClientModal();
     else if (b.dataset.act === 'manage') location.hash = '#/clients';
   };
@@ -478,7 +493,7 @@ async function route() {
   window.__viewCleanup = null;
   const my = ++navToken;
   const [, name = 'dashboard', ...rest] = location.hash.slice(1).split('/');
-  $$('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.id === (name === 'campaign' ? 'campaigns' : name === 'automation' ? 'automations' : name === 'form' ? 'forms' : name === 'client' ? 'clients' : name)));
+  $$('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.id === (name === 'campaign' ? 'campaigns' : name === 'automation' ? 'automations' : name === 'form' ? 'forms' : name === 'survey' ? 'surveys' : name === 'client' ? 'clients' : name)));
   const v = views[name] || views.dashboard;
   main.innerHTML = '<p class="sub">Loading…</p>';
   try { await loadRefs(); if (my !== navToken) return; await v(...rest); } catch (e) { if (my === navToken) main.innerHTML = `<div class="card"><h2>Something went wrong</h2><p>${esc(e.message)}</p></div>`; }
@@ -851,16 +866,20 @@ const RULES = {
   clicked_url: ['Clicked a link containing…', 'text'], opened_campaign: ['Opened campaign…', 'campaign'], not_opened_campaign: ['Received but did NOT open campaign…', 'campaign'],
   clicked_campaign: ['Clicked in campaign…', 'campaign'], not_clicked_campaign: ['Received but did NOT click campaign…', 'campaign'], received_campaign: ['Received campaign…', 'campaign'],
   tag: ['Has tag…', 'text'], no_tag: ['Does not have tag…', 'text'], in_list: ['Is in list…', 'list'], not_in_list: ['Is NOT in list…', 'list'],
+  survey_answered: ['Answered survey…', 'survey'], survey_not_answered: ['Did NOT answer survey…', 'survey'], survey_min: ['Gave a score of at least… in survey', 'survey_n'], survey_max: ['Gave a score of … or lower in survey', 'survey_n'],
+  signup_source: ['Signed up through… (a tagged link or QR code)', 'text'],
   field: ['A field…', 'field'], added_days: ['Was added in the last N days', 'days'], never_emailed: ['Has never been emailed', 'none'], score_min: ['Engagement score is at least N (0 to 40)', 'n'],
 };
 async function segmentModal(seg) {
-  const campaigns = (await api('/campaigns')).filter((c) => c.stats.sent > 0);
+  const campaigns = (await api('/campaigns')).filter((c) => c.stats.sent > 0), surveys = await api('/surveys').catch(() => []);
   const g = seg ? { ...seg, rules: seg.rules.map((r) => ({ ...r })) } : { name: '', match: 'all', rules: [{ type: 'opened_days', days: 30 }] };
   const m = modal('', { wide: false });
   const ruleRow = (r, i) => {
     const kind = RULES[r.type][1];
     const input = { n: `<input type="number" min="1" max="50" data-k="n" value="${r.n ?? 3}" style="width:80px">`, days: `<input type="number" min="1" data-k="days" value="${r.days ?? 30}" style="width:90px"> days`, text: `<input data-k="value" value="${esc(r.value)}" placeholder="text">`,
       campaign: `<select data-k="id">${campaigns.map((c) => `<option value="${c.id}" ${c.id == r.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('') || '<option value="">(no sent campaigns yet)</option>'}</select>`,
+      survey: `<select data-k="id">${surveys.map((x) => `<option value="${x.id}" ${x.id == r.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('') || '<option value="">(no surveys yet)</option>'}</select>`,
+      survey_n: `<select data-k="id">${surveys.map((x) => `<option value="${x.id}" ${x.id == r.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('') || '<option value="">(no surveys yet)</option>'}</select> score <input type="number" min="0" max="10" data-k="n" value="${r.n ?? 9}" style="width:70px">`,
       list: `<select data-k="id">${cache.lists.map((l) => `<option value="${l.id}" ${l.id == r.id ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select>`,
       field: `<input data-k="key" value="${esc(r.key)}" placeholder="field e.g. plan" style="width:130px"> <select data-k="op">${[['equals', 'equals'], ['not_equals', 'does not equal'], ['contains', 'contains'], ['not_empty', 'is filled in']].map(([v, l]) => `<option value="${v}" ${v === (r.op || 'equals') ? 'selected' : ''}>${l}</option>`).join('')}</select> <input data-k="value" value="${esc(r.value)}" placeholder="value" style="width:130px">`, none: '' }[kind];
     return `<div class="row" data-i="${i}" style="margin-bottom:8px"><select data-k="type" style="max-width:300px">${Object.entries(RULES).map(([k, v]) => `<option value="${k}" ${k === r.type ? 'selected' : ''}>${v[0]}</option>`).join('')}</select>${input}<button class="small ghost danger" data-x="${i}">✕</button></div>`;
@@ -877,7 +896,7 @@ async function segmentModal(seg) {
     $('#sg-add', m.el).onclick = () => { g.rules.push({ type: 'opened_days', days: 30 }); draw(); };
     $('#sg-rules', m.el).onchange = (e) => {
       const row = e.target.closest('[data-i]'); const r = g.rules[+row.dataset.i]; const k = e.target.dataset.k; if (!k) return;
-      if (k === 'type') { g.rules[+row.dataset.i] = { type: e.target.value, ...(RULES[e.target.value][1] === 'campaign' ? { id: campaigns[0]?.id } : RULES[e.target.value][1] === 'list' ? { id: cache.lists[0]?.id } : {}) }; draw(); return; }
+      if (k === 'type') { g.rules[+row.dataset.i] = { type: e.target.value, ...(RULES[e.target.value][1] === 'campaign' ? { id: campaigns[0]?.id } : RULES[e.target.value][1] === 'list' ? { id: cache.lists[0]?.id } : RULES[e.target.value][1] === 'survey' ? { id: surveys[0]?.id } : RULES[e.target.value][1] === 'survey_n' ? { id: surveys[0]?.id, n: e.target.value === 'survey_min' ? 9 : 6 } : {}) }; draw(); return; }
       r[k] = e.target.type === 'number' || k === 'id' ? Number(e.target.value) : e.target.value; count();
     };
     $('#sg-rules', m.el).oninput = debounce((e) => { const row = e.target.closest('[data-i]'); const k = e.target.dataset.k; if (row && k && k !== 'type') { g.rules[+row.dataset.i][k] = e.target.type === 'number' ? Number(e.target.value) : e.target.value; count(); } }, 300);
@@ -891,7 +910,7 @@ async function segmentModal(seg) {
 }
 
 function editContact(c) {
-  const m = modal(`<h2>${c ? esc(c.email) : 'Add contact'}</h2>${c && c.country ? `<div class="hint" style="margin:-6px 0 8px">📍 ${esc([c.city, c.region, c.country].filter(Boolean).join(', '))} <span class="hint">(where they last opened an email)</span></div>` : ''}${c ? '<div id="k-prof" class="hint" style="margin:-6px 0 12px">Loading…</div>' : ''}<div class="two"><div class="field"><label>First name</label><input id="k-fn" value="${esc(c?.first_name)}"></div><div class="field"><label>Last name</label><input id="k-ln" value="${esc(c?.last_name)}"></div></div>
+  const m = modal(`<h2>${c ? esc(c.email) : 'Add contact'}</h2>${c && c.country ? `<div class="hint" style="margin:-6px 0 8px">📍 ${esc([c.city, c.region, c.country].filter(Boolean).join(', '))} <span class="hint">(where they last opened an email)</span></div>` : ''}${c && c.origin ? `<div class="hint" style="margin:-6px 0 8px">🔗 Signed up from <b>${esc(c.origin)}</b></div>` : ''}${c ? '<div id="k-prof" class="hint" style="margin:-6px 0 12px">Loading…</div>' : ''}<div class="two"><div class="field"><label>First name</label><input id="k-fn" value="${esc(c?.first_name)}"></div><div class="field"><label>Last name</label><input id="k-ln" value="${esc(c?.last_name)}"></div></div>
     <div class="field"><label>Email</label><input id="k-em" value="${esc(c?.email)}" ${c ? 'disabled' : ''}></div><div class="field"><label>Tags <span class="hint">(comma-separated)</span></label><input id="k-tg" value="${esc(c?.tags)}"></div>
     <div class="field"><label>Extra fields <span class="hint">(one per line as <code>company=Acme</code> — use as {{company}})</span></label><textarea id="k-fl" rows="3">${esc(Object.entries(c?.fields || {}).map(([k, v]) => `${k}=${v}`).join('\n'))}</textarea></div>
     <div class="field"><label>Lists</label><div class="chips" id="k-ls">${cache.lists.map((l) => `<span class="chip ${c?.list_ids?.includes(l.id) ? 'on' : ''}" data-id="${l.id}">${esc(l.name)}</span>`).join('') || '<span class="hint">No lists</span>'}</div></div>
@@ -1095,6 +1114,7 @@ initAnalytics({ $, $$, esc, api, main, go, store, views, toast, guard, nav: () =
 initInbox({ $, $$, esc, toast, guard, api, modal, main, every, nav: () => navToken, store, cache, views, ws: () => WS, loadRefs, readFile, fileKb, debounce });
 initCalendar({ $, $$, esc, toast, guard, api, modal, main, go, store, views, nav: () => navToken, switchClient, ws: () => WS, debounce });
 initForms({ $, $$, esc, toast, guard, api, modal, main, go, store, views, nav: () => navToken, cache, debounce, loadRefs });
+initSurveys({ $, $$, esc, toast, guard, api, modal, main, go, views, nav: () => navToken });
 tplApi = initTemplates({ $, $$, esc, toast, guard, api, modal, main, go, views, nav: () => navToken, cache, createEditor, debounce, route });
 clApi = initClients({ $, $$, esc, toast, guard, api, modal, main, go, store, views, nav: () => navToken, switchClient, ws: () => WS, applyClients, debounce, colors: CLIENT_COLORS, clients: () => CLIENTS });
 initReports({ $, $$, esc, toast, guard, api, modal, main, store, views, nav: () => navToken, cache, dt, switchClient, route, ws: () => WS, debounce });
@@ -1220,7 +1240,7 @@ views.settings = async (op, id) => {
       <div id="ac-t"></div>`;
     $('#main').append(el);
     const draw = () => {
-      $('#ac-t', el).innerHTML = rows.length ? `<table><tr><th>When</th><th>Who</th><th>Client</th><th>What</th></tr>${rows.map((r) => `<tr><td>${dt(r.at)}</td><td>${esc(r.who === 'MailPilot' ? 'MailPilot (automatic)' : r.who)}${r.role === 'operator' ? ' <span class="badge">operator</span>' : ''}</td><td>${esc(r.client)}</td><td>${esc(r.action)}${r.detail ? `<div class="hint">${esc(r.detail)}</div>` : ''}</td></tr>`).join('')}</table>${lastBatch >= 200 ? '<p><button id="ac-more" class="small">Show older</button></p>' : ''}` : '<p class="hint">Nothing recorded yet. Actions appear here as they happen.</p>';
+      $('#ac-t', el).innerHTML = rows.length ? `<table><tr><th>When</th><th>Who</th><th>Client</th><th>What</th></tr>${rows.map((r) => `<tr><td>${dt(r.at)}</td><td>${esc(r.who === 'MailPilot' ? 'MailPilot (automatic)' : r.who)}${r.role === 'operator' ? ' <span class="badge">operator</span>' : ''}</td><td><a href="#/client/${Number(r.ws)}" title="Open this client (you can rename it there)">${esc(r.client)}</a></td><td>${esc(r.action)}${r.detail ? `<div class="hint">${esc(r.detail)}</div>` : ''}</td></tr>`).join('')}</table>${lastBatch >= 200 ? '<p><button id="ac-more" class="small">Show older</button></p>' : ''}` : '<p class="hint">Nothing recorded yet. Actions appear here as they happen.</p>';
       $('#ac-more', el)?.addEventListener('click', guard(async () => { const r = await api(`/activity?client=${$('#ac-c', el).value}&before=${rows[rows.length - 1].id}`); rows = rows.concat(r.rows); lastBatch = r.rows.length; draw(); }));
     };
     $('#ac-c', el).onchange = guard(async () => { const r = await api(`/activity?client=${$('#ac-c', el).value}`); rows = r.rows; lastBatch = r.rows.length; draw(); });

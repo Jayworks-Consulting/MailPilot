@@ -10,13 +10,16 @@ export function initAutomations(h) {
 
   // ------------------------------------------------------------ words
   const STEP = { email: ['✉️', 'Send an email'], wait: ['⏳', 'Wait'], condition: ['🔀', 'If / else'], tag: ['🏷', 'Change tags'], list: ['📋', 'Change lists'], end: ['⏹', 'Stop here'] };
-  const TRIGGER_NAMES = { list_join: 'Someone joins a list', tag_added: 'Someone gets a tag', link_click: 'Someone clicks a link', email_open: 'Someone opens a campaign email', date: 'A date on their profile arrives (birthday, renewal…)' };
+  const TRIGGER_NAMES = { list_join: 'Someone joins a list', tag_added: 'Someone gets a tag', link_click: 'Someone clicks a link', email_open: 'Someone opens a campaign email', survey_answered: 'Someone answers a survey', date: 'A date on their profile arrives (birthday, renewal…)' };
   const RULES = { opened_previous: 'opened the previous email', clicked_previous: 'clicked a link in the previous email', opened_any: 'opened any email in this automation', clicked_any: 'clicked any link in this automation', has_tag: 'has the tag…', in_list: 'is on the list…', field_equals: 'has a detail equal to…', opened_days: 'opened something in the last… days' };
   const OFFSETS = [[0, 'on the day'], [1, '1 day before'], [3, '3 days before'], [7, '7 days before'], [14, '2 weeks before'], [30, '30 days before'], [-1, '1 day after'], [-7, '7 days after']];
   const delayWords = (d, hr) => { d = +d || 0; hr = +hr || 0; return [d && `${d} day${d === 1 ? '' : 's'}`, hr && `${hr} hour${hr === 1 ? '' : 's'}`].filter(Boolean).join(' ') || ''; };
+  const SV = [];                                                  // the surveys, for the "someone answers a survey" start
+  const loadSurveys = async () => { SV.splice(0, SV.length, ...(await api('/surveys').catch(() => []))); };
   const trigText = (t, camps, lists) => ({
     list_join: () => `joins “${lists.find((l) => l.id === t.list_id)?.name || '…'}”`, tag_added: () => `gets the tag “${t.tag || '…'}”`,
     link_click: () => `clicks ${t.url_contains ? `a link containing “${t.url_contains}”` : 'a link'}${t.campaign_id ? ` in “${camps.find((c) => c.id === t.campaign_id)?.name || '?'}”` : ''}`,
+    survey_answered: () => `answers “${SV.find((x) => x.id === t.survey_id)?.name || 'a survey'}”${t.min_score != null ? ` with ${t.min_score} or more` : ''}${t.max_score != null ? ` with ${t.max_score} or less` : ''}`,
     email_open: () => `opens ${t.campaign_id ? `“${camps.find((c) => c.id === t.campaign_id)?.name || '?'}”` : 'a campaign email'}`,
     date: () => `${t.field || 'a date'} ${OFFSETS.find((o) => o[0] === t.offset_days)?.[1] || 'arrives'}`,
   }[t.type]?.() || '');
@@ -49,7 +52,7 @@ export function initAutomations(h) {
 
   // ------------------------------------------------------------ the list of automations
   views.automations = async () => {
-    const [list, camps] = await Promise.all([api('/automations'), api('/campaigns')]);
+    const [list, camps] = await Promise.all([api('/automations'), api('/campaigns'), loadSurveys()]);
     await h.loadRefs();
     const lists = cache.lists;
     const count = (nodes = []) => nodes.reduce((n, x) => n + 1 + (x.type === 'condition' ? count(x.yes) + count(x.no) : 0), 0);
@@ -93,7 +96,7 @@ export function initAutomations(h) {
   views.automation = async (id, how) => {
     if (how === 'classic') return loadClassic(id);
     const my = nav();
-    const [all_, camps, stats] = await Promise.all([api('/automations'), api('/campaigns'), api(`/automations/${id}/stats`).catch(() => null), h.loadRefs()]);
+    const [all_, camps, stats] = await Promise.all([api('/automations'), api('/campaigns'), api(`/automations/${id}/stats`).catch(() => null), h.loadRefs(), loadSurveys()]);
     if (my !== nav()) return;
     const a = all_.find((x) => x.id == id);
     if (!a) return go('#/automations');
@@ -196,6 +199,7 @@ export function initAutomations(h) {
           ${t.type === 'tag_added' ? `<input data-t="tag" data-i="${i}" placeholder="the tag, e.g. vip" value="${esc(t.tag)}">` : ''}
           ${t.type === 'link_click' ? `<select data-t="campaign_id" data-i="${i}">${campOpts(t.campaign_id)}</select><input data-t="url_contains" data-i="${i}" placeholder="link contains… (optional)" value="${esc(t.url_contains)}">` : ''}
           ${t.type === 'email_open' ? `<select data-t="campaign_id" data-i="${i}">${campOpts(t.campaign_id)}</select>` : ''}
+          ${t.type === 'survey_answered' ? `<select data-t="survey_id" data-i="${i}">${SV.map((x) => `<option value="${x.id}" ${x.id === t.survey_id ? 'selected' : ''}>${esc(x.name)}</option>`).join('') || '<option value="">(create a survey first)</option>'}</select><input type="number" min="0" max="10" data-t="min_score" data-i="${i}" placeholder="score at least… (optional)" value="${t.min_score ?? ''}" style="width:190px"><input type="number" min="0" max="10" data-t="max_score" data-i="${i}" placeholder="score at most… (optional)" value="${t.max_score ?? ''}" style="width:190px">` : ''}
           ${t.type === 'date' ? `<input data-t="field" data-i="${i}" placeholder="profile detail, e.g. Birthday" value="${esc(t.field)}"><select data-t="offset_days" data-i="${i}">${OFFSETS.map(([v, l]) => `<option value="${v}" ${v === t.offset_days ? 'selected' : ''}>${l}</option>`).join('')}</select>` : ''}
           <button class="small ghost danger" data-tdel="${i}">Remove</button></div>`).join('') || '<p class="hint">Add something that makes people enter the automation.</p>'}
           <div class="field" style="margin-top:10px"><select id="t-add"><option value="">＋ Add a way to start…</option>${Object.entries(TRIGGER_NAMES).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></div>
@@ -322,7 +326,7 @@ export function initAutomations(h) {
     const cur = () => (sel && find(sel.id))?.n;
     insp.addEventListener('input', (e) => {
       const el = e.target, n = cur();
-      if (el.dataset.t !== undefined) { const t = a.config.triggers[+el.dataset.i], k = el.dataset.t; t[k] = ['list_id', 'campaign_id', 'offset_days'].includes(k) ? (el.value === '' ? null : +el.value) : el.value; return touch(); }
+      if (el.dataset.t !== undefined) { const t = a.config.triggers[+el.dataset.i], k = el.dataset.t; t[k] = ['list_id', 'campaign_id', 'offset_days', 'survey_id', 'min_score', 'max_score'].includes(k) ? (el.value === '' ? null : +el.value) : el.value; return touch(); }
       if (el.dataset.g !== undefined) { const g = a.config.goals[+el.dataset.i], k = el.dataset.g; g[k] = k === 'list_id' ? +el.value || null : el.value; return touch(); }
       if (el.id === 'a-acc') { a.account_id = +el.value; return touch(); }
       if (el.id === 'a-re') { a.config.reenroll = el.checked; return touch(false); }
@@ -332,7 +336,7 @@ export function initAutomations(h) {
       if (el.dataset.tags) { n[el.dataset.tags] = el.value.split(',').map((x) => x.trim()).filter(Boolean); return touch(); }
       if (el.dataset.list) { n[el.dataset.list] = +el.value || null; return touch(); }
     });
-    insp.addEventListener('change', (e) => { const el = e.target; if (el.id === 't-add' && el.value) { a.config.triggers.push({ list_join: { type: el.value, list_id: null }, tag_added: { type: el.value, tag: '' }, link_click: { type: el.value, campaign_id: null, url_contains: '' }, email_open: { type: el.value, campaign_id: null }, date: { type: el.value, field: 'Birthday', offset_days: 0, repeat: 'yearly' } }[el.value]); touch(); inspector(); }
+    insp.addEventListener('change', (e) => { const el = e.target; if (el.id === 't-add' && el.value) { a.config.triggers.push({ list_join: { type: el.value, list_id: null }, tag_added: { type: el.value, tag: '' }, link_click: { type: el.value, campaign_id: null, url_contains: '' }, email_open: { type: el.value, campaign_id: null }, survey_answered: { type: el.value, survey_id: SV[0]?.id || null, min_score: null, max_score: null }, date: { type: el.value, field: 'Birthday', offset_days: 0, repeat: 'yearly' } }[el.value]); touch(); inspector(); }
       if (el.id === 'g-add' && el.value) { a.config.goals.push(el.value === 'tag' ? { type: 'tag', tag: '' } : el.value === 'list' ? { type: 'list', list_id: null } : { type: 'click' }); touch(); inspector(); } });
     insp.addEventListener('click', guard(async (e) => {
       const b = e.target.closest('button,.chip'); if (!b) return; const n = cur();

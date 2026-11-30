@@ -779,3 +779,29 @@ kbd{border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;paddi
 
 .st-mode{margin:6px 0 10px}.st-pane[hidden]{display:none}
 .st-warn{color:var(--warn);font-size:13px;margin:4px 0}.st-ok{color:var(--ok);font-size:13px;margin:4px 0}
+
+/* ---------- narrow windows (a phone, or a small pane next to a chat) ----------
+   The menu used to become one long row that scrolled sideways, so items such as Clients were out of sight.
+   Now the top bar holds only the Menu button, the client switcher and Search; the menu opens as a list underneath. */
+.menu-btn{display:none}
+@media (max-width:900px){
+  .side{flex-wrap:wrap;align-items:center;gap:6px;position:sticky;top:0;z-index:60;max-height:100vh;overflow-y:auto;overflow-x:hidden;padding:8px 10px}
+  .menu-btn{display:inline-flex;align-items:center;gap:6px;padding:9px 13px;font-weight:700;flex:0 0 auto;white-space:nowrap}
+  .brand{padding:6px 2px;flex:0 0 auto}
+  #nav{display:contents}
+  #nav a,#nav .nav-label,#nav .nav-spacer{display:none}
+  #nav a,#nav .nav-label{order:10}.side>button:not(#menu-btn):not(#qs-btn){order:11}
+  body.nav-open #nav a{display:flex;flex:0 0 100%;align-items:center;gap:8px;padding:13px 14px;border-radius:8px;font-size:16px}
+  body.nav-open #nav .nav-label{display:block;flex:0 0 100%;padding:12px 14px 2px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;opacity:.7}
+  .side>button:not(#menu-btn):not(#qs-btn){display:none}                  /* theme, tour and sign out live inside the menu */
+  body.nav-open .side>button:not(#menu-btn):not(#qs-btn){display:block;flex:0 0 100%;text-align:left;padding:12px 14px;margin:0}
+  #ws-switch{margin:0;min-width:0;flex:1 1 170px}
+  #ws-switch .ws-btn{width:100%}
+  .qs{margin:0;flex:0 0 auto}
+  .ws-menu{position:fixed;left:10px;right:10px;top:68px;max-height:72vh;overflow:auto;z-index:70}
+}
+@media (max-width:620px){
+  #ws-switch{flex:1 1 100%;order:5}                       /* the client switcher gets a row of its own, so the name is easy to read and tap */
+  .qs span{display:none}                                  /* just the magnifier */
+  .brand{margin-right:auto}
+}

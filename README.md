@@ -13,6 +13,7 @@ MailPilot uses the same words as other email marketing and automation tools:
 | **Campaign** | One email sent (or scheduled) to a list or segment. **Recipients** are the contacts it goes to. |
 | **Automation** | Emails sent automatically from a **trigger** (joins a list, clicks a link, a date), with **wait** steps and **if/else** conditions. |
 | **Signup forms** | Forms that add **subscribers** to a list, with optional double opt-in. |
+| **Survey** | One question sent by email and answered with one click: **CSAT** (satisfaction, 1 to 5) or **NPS** (would you recommend us, 0 to 10). Shows the score, comments and who answered what. |
 | **Merge tags** | `{{first_name}}`-style fields that personalize each email. |
 | **Subject line, preview text (preheader)** | What shows in the inbox before the email is opened. |
 | **A/B test** | Two subject lines or versions sent to a small group; the winner goes to the rest. |
@@ -60,7 +61,7 @@ If you run email marketing for more than one company, give each one their own **
 - Sending, scheduling and automations run for **all** active clients at the same time.
 - A wrong-password problem on any client's account shows a red **!** on the switcher.
 - **Archive** a client to stop its sending and hide it (nothing is deleted); restore it any time.
-- Each client has its own folder inside `data/workspaces/`; your original data is the first client ("Main workspace" - rename it).
+- Each client has its own folder inside `data/workspaces/`; your original data is the first client (it starts as "My first client", or "Main workspace" on older installs: rename it to the real client under Clients, ⋯, Rename).
 - Sign-in settings (admin password, Google sign-in) and the public web address are shared across all clients.
 
 ## Analytics
@@ -287,7 +288,21 @@ See what is going out and when, as a **Month**, **Week** or **List** view (the g
 - **Use it in another calendar:** download an .ics file (a snapshot of the next 90 days and your notes) and import it into Google, Apple or Outlook Calendar.
 - **Keyboard:** `t` today, arrow keys previous/next, `m` `w` `l` for the views, `n` new note.
 
+## Surveys
+**Surveys** (menu, under Audience) asks customers one question, or several, and shows the answers.
+- **Ready-made:** *Customer satisfaction (CSAT)*, *Net Promoter Score (NPS)*, *Customer feedback form* and *Event feedback*. You can also write a pick-one question, or start a blank feedback form.
+- **Questions:** the first question can be answered with one click from the email. Add any number of follow-up questions: rating 1 to 5, rating 0 to 10, pick one, pick several, yes or no, short answer, long answer. Mark each as required or optional, and move them up or down. A *feedback form* has no one-click question: the email shows a "Take the survey" button.
+- **Looks like the client:** the page and the email buttons use the client's brand colour and logo (set under Templates, Brand). Each survey can have its own colour, background, lettering and button wording, with a live preview of the page and of the email as you type.
+- **Sending:** paste the tag `{{survey_N}}` into any campaign or automation email, or press *Start a campaign with this survey*. A survey must be **Open** before an email that contains it can be sent. A shared link is also available for websites and social posts.
+- **Answers are confirmed:** opening a button shows the choice and a *Send my answer* button. Nothing is recorded until it is pressed, so email security scanners cannot create false answers. Someone who answers again replaces their earlier answers.
+- **Results:** score (NPS or CSAT), then a chart or list for every question, with filters for the last 7, 30 or 90 days and for groups such as promoters or detractors. Download everything as a CSV, with one column per question.
+- **Using the answers:** save a segment such as *Promoters*, use the survey rules in the segment builder, or start an automation when someone answers (optionally only for a score range).
+- **Honest numbers:** a score is shown only when there are answers, and the response rate appears only once the survey has been emailed.
+- **Not included:** questions that appear only after a certain answer (branching), several pages, and matrix or ranking questions.
+
 ## Signup forms
+**Share links and QR codes:** open a form, then the **Share and QR** tab. Pick where you will share it (Instagram, WhatsApp, a flyer, an event, or your own name for the place) and MailPilot makes a link ending in `?src=instagram` and a matching **QR code** you can download (PNG, or SVG for print) or print on a ready-made sign. The same form can have a different link and QR code for every place. When someone signs up through it, MailPilot remembers the place, and the same tab shows, for each place, how many people opened the form, how many signed up and the share who did. You can also find people by place (segment rule *Signed up through…*), see it on their profile, and it is a column in the contacts download. A form pasted on a website can carry a tag too: add `data-source="partner-site"` to the pasted script. Tags are tidied to short lowercase labels; a person already on your list keeps their original place; opening a link from the editor is not counted as a visit.
+
 
 Let people subscribe from your website. Open **Forms**, pick a ready-made start (newsletter, newsletter with a name, free download, event, waiting list), and the editor opens with a **live preview** beside it. Changes save by themselves.
 

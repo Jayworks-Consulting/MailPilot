@@ -118,7 +118,7 @@ export function initClients(h) {
       const pr = t.closest('[data-prof]'); if (pr) return go('#/client/' + pr.dataset.prof);
       const mo = t.closest('[data-more]'); if (mo) {
         e.stopPropagation(); const c = byId(mo.dataset.more);
-        return menu(mo, [['👤 Open profile', () => go('#/client/' + c.id)], !c.archived && ['📊 Open reports', () => goTo(c, '#/reports')], [c.pinned ? '📌 Unpin' : '📌 Pin to the top', guard(async () => { await api('/workspaces/' + c.id, 'PUT', { pinned: !c.pinned }); await reload(); views.clients(); })], [c.archived ? '♻️ Restore' : '📦 Archive…', archive(c, () => views.clients())], c.archived && c.id !== 1 && ['🗑 Delete forever…', () => deleteModal(c), true]].filter(Boolean));
+        return menu(mo, [['👤 Open profile', () => go('#/client/' + c.id)], ['✏️ Rename…', guard(async () => { const n = prompt('New name for this client:', c.name); const name = (n || '').trim(); if (!name || name === c.name) return; await api('/workspaces/' + c.id, 'PUT', { name }); await reload(); toast('Renamed'); views.clients(); })], !c.archived && ['📊 Open reports', () => goTo(c, '#/reports')], [c.pinned ? '📌 Unpin' : '📌 Pin to the top', guard(async () => { await api('/workspaces/' + c.id, 'PUT', { pinned: !c.pinned }); await reload(); views.clients(); })], [c.archived ? '♻️ Restore' : '📦 Archive…', archive(c, () => views.clients())], c.archived && c.id !== 1 && ['🗑 Delete forever…', () => deleteModal(c), true]].filter(Boolean));
       }
       const row = t.closest('tr.click'); if (row) return go('#/client/' + row.dataset.id);
     });
@@ -147,7 +147,7 @@ export function initClients(h) {
       </div>
       <div class="cp-side">
         <div class="card"><h3 style="margin:0 0 8px">Details <small class="hint" id="cp-st" style="font-weight:400"></small></h3>
-          <div class="field"><label>Client name</label><input data-k="name" value="${esc(c.name)}" maxlength="60"></div>
+          <div class="field"><label>Client name</label><input data-k="name" value="${esc(c.name)}" maxlength="60"><div class="hint">Shown in the client switcher, reports and the activity log. Change it any time${c.id === 1 ? ' (the first client starts with a placeholder name until you rename it)' : ''}.</div></div>
           <div class="field"><label>Colour</label><div id="cp-col" data-color="${esc(c.color)}">${swatches(c.color)}</div></div>
           <div class="field"><label>Main contact</label><input data-k="contact_name" value="${esc(c.contact_name)}" maxlength="80" placeholder="Name"></div>
           <div class="field"><label>Their email</label><input data-k="contact_email" value="${esc(c.contact_email)}" maxlength="120" placeholder="name@theirbusiness.com">${c.contact_email ? `<a class="hint" href="mailto:${esc(c.contact_email)}">Write to them</a>` : ''}</div>

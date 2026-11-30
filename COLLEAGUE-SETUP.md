@@ -50,7 +50,7 @@ Operators can see every client in that copy of MailPilot. If a client must stay 
 ## Part 2: For the person running MailPilot
 
 ### Your first 30 minutes
-1. **Sign in** with the password you were given.
+1. **Sign in** with the password you were given. The first client starts with a placeholder name; open **Clients**, use **⋯ → Rename…** (or the *Client name* box on its profile) and give it the real client's name. Any client can be renamed at any time.
 2. Open **Clients** and press **🧪 Practice client** (the admin may need to do this once). It creates a made-up bakery with 12 pretend customers and a draft newsletter. Its only sending account is the **Test outbox**, so **nothing you do there reaches a real person**.
 3. Open the practice client's **Campaigns**, open *Practice: weekly newsletter*, change the words, press **Send**. Then open the **Inbox → Test outbox (practice)** to see exactly what would have gone out.
 4. Look at the campaign's **Reports** after sending to see how opens and clicks are shown.
@@ -69,6 +69,9 @@ Work through this list for every client. Do not skip the first three, because th
 - **Write the client's name on everything.** The coloured client name at the top left shows who you are working for. Check it before you press Send.
 - **Send a test first**, every time. It costs nothing.
 - **Do not reuse one client's list for another.**
+- **Small windows and phones:** the menu becomes a **☰ Menu** button at the top left. Press it to see every page (Clients, Contacts, Settings...), press it again to close. The **Working for** box under it is always visible: open it to switch client, or to **✏️ Rename** the client you are working in.
+- **Share links and QR codes:** open a signup form and use the **Share and QR** tab. Make one link and QR code for each place (Instagram, a flyer, an event...) so you can see which place brings the most signups. Print the sign, and scan it with your own phone before you print a lot of copies. The link only works for other people once MailPilot has a real public web address.
+- **Surveys:** **Surveys → New survey** gives you a ready-made CSAT ("how satisfied were you?"), NPS ("would you recommend us?"), customer feedback form or event feedback. Check the wording, add or remove questions, and choose the look (it uses the client's brand colour and logo, and the preview shows exactly what people will see). Press **Open survey**, then on the **Send it** tab copy the tag (for example `{{survey_3}}`) into a campaign, or press **Start a campaign with this survey**. Each reader gets one-click answer buttons. Results, comments and a spreadsheet download are on the **Results** tab. Send a survey only to people who agreed to hear from the business, and do not survey the same people too often.
 - **Pictures:** use **🖼 Check my pictures** in the editor before sending, so images show for the recipient.
 - **If something looks wrong, stop.** Use **Pause sending** on the campaign.
 - **If you see a red "Sending is paused" banner,** MailPilot stopped this client's sending on purpose because too many emails bounced or were marked as spam in the last week. Nothing is lost: the emails wait. Do not try to work around it. Tell the admin, clean the list (**Deliverability → Verify contacts**), and the admin presses **Resume sending** once it is safe.

@@ -107,7 +107,7 @@ test('the activity log records who did what, with names, and is for the admin on
   assert.equal(find('Deleted a list').who, 'Operator');
   assert.equal(find('Deleted a list').role, 'operator');
   assert.equal(find('Deleted a list').detail, '“Old customers”');
-  assert.equal(find('Deleted a list').client, 'Main workspace');
+  assert.equal(find('Deleted a list').client, 'My first client');
   assert.ok(find('Signed in'), 'sign-ins are recorded');
   assert.ok(find('Failed sign-in attempt'), 'failed sign-ins are recorded');
   assert.equal(find('Paused all sending automatically').who, 'MailPilot');
