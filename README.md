@@ -288,6 +288,13 @@ See what is going out and when, as a **Month**, **Week** or **List** view (the g
 - **Use it in another calendar:** download an .ics file (a snapshot of the next 90 days and your notes) and import it into Google, Apple or Outlook Calendar.
 - **Keyboard:** `t` today, arrow keys previous/next, `m` `w` `l` for the views, `n` new note.
 
+## Email coach
+Guidance for the person writing and sending. It uses rules and your own history; nothing is sent to any outside service, and it never blocks you.
+- **Subject coach** (on the *Write* step, under the subject box): a score from 0 to 100 as a guide, the specific things to fix and why, and how the subject and preview text look on a phone. It catches things that are easy to miss: a name tag with no fallback (`{{first_name}}` shows blank for people with no name; use `{{first_name|there}}`), a number in the subject that the email never mentions, urgency with no real date, ALL CAPS, spam-filter words, leftover `[brackets]`, missing or repeated preview text, and subjects that are too long for a phone.
+- **Ideas to start from:** six subject lines for the kind of email you are writing (a sale, newsletter, event, welcome, win-back, feedback request, or news), guessed from your words and changeable. They carry the client's brand name. Press *Use*, or *Use as B* to test one against your own subject.
+- **What your own emails show:** from the client's sent emails, which wording went with higher or lower open rates (a question mark, a number, an emoji, the reader's name, short or long). A finding is shown only when there are at least 3 emails on each side and the gap is at least 3 points, and it always says how many emails it rests on. Open rates are approximate, so treat these as things to try, not rules.
+- **Before you send** (on the *Review and send* step): notices when many of the people got an email in the last two days, when much of the audience has not been emailed for 90 days (cold lists bounce more), when people have ignored five or more emails, and when a big audience has no A/B subject test.
+
 ## Surveys
 **Surveys** (menu, under Audience) asks customers one question, or several, and shows the answers.
 - **Ready-made:** *Customer satisfaction (CSAT)*, *Net Promoter Score (NPS)*, *Customer feedback form* and *Event feedback*. You can also write a pick-one question, or start a blank feedback form.

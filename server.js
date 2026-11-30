@@ -38,9 +38,10 @@ import { restoreArchive } from './lib/restore.js';
 import { operatorDenied, emailInList, parseEmailList, ADMIN_ONLY_MESSAGE } from './lib/roles.js';
 import { describe as describeAction, targetName, record as recordActivity, recent as recentActivity, prune as pruneActivity } from './lib/activity.js';
 import { sendingState, isPaused, resumeSending } from './lib/clientguard.js';
+import { scoreSubject, ideasFor, detectGoal, clientInsights, sendCoach, brandName } from './lib/coach.js';
 import { TEMPLATES as SURVEY_TEMPLATES, getSurvey, createSurvey, updateSurvey, setSurveyStatus, deleteSurvey, scaleOf, isValidAnswer, hasFirstQuestion, validateSubmission, saveSubmission, myAnswers, cleanSurvey, cleanTheme as cleanSurveyTheme, tooManyAnonymous, results as surveyResults, exportCsv as surveyCsv, responseCount as surveyResponses, sentCount as surveySent, publicLink, expandSurveyTags, previewBlock as surveyEmailBlock, notOpen as surveysNotOpen, QTYPES as SURVEY_QTYPES } from './lib/surveys.js';
 import * as SP from './lib/surveypage.js';
-import { buildEmail, analyze, newToken, SAMPLE_CONTACT, safeJson, esc, utmOf, footerSettings, cleanFooter, frameSettings, cleanFrame, SOCIALS } from './lib/render.js';
+import { buildEmail, analyze, newToken, SAMPLE_CONTACT, safeJson, esc, htmlToText, utmOf, footerSettings, cleanFooter, frameSettings, cleanFrame, SOCIALS } from './lib/render.js';
 import { sendMail, verifyAccount, dropTransport, friendlyError, fromHeader } from './lib/mail.js';
 import { sendTimeInfo, onAuthFailure, clearAuthError, recheckAccount, startWorker, startCampaign, notifyOwner, resolveAudience, enrollInAutomations, baseUrl, delayMs, warmupDay, warmupCap, effectiveCap, sentToday } from './lib/worker.js';
 
@@ -284,6 +285,18 @@ route('POST', '/api/surveys/:id/status', ({ params, body }) => { setSurveyStatus
 route('DELETE', '/api/surveys/:id', ({ params }) => { need(getSurvey(params.id), 'Survey not found'); deleteSurvey(params.id); return { ok: true }; });
 route('GET', '/api/surveys/:id/results', ({ params, query }) => need(surveyResults(params.id, { days: Number(query.days) || 0, group: String(query.group || '') }), 'Survey not found'));
 route('GET', '/api/surveys/:id/export', ({ params }) => { const csv = need(surveyCsv(params.id), 'Survey not found'); return { __raw: csv, type: 'text/csv', filename: `survey-${params.id}-answers.csv` }; });
+// ---------- the email coach: advice on the subject line, and on who is about to get the email ----------
+route('POST', '/api/coach/subject', ({ body }) => {
+  const text = body.mode === 'text' ? String(body.text || '') : htmlToText(String(body.html || ''));
+  const r = scoreSubject(String(body.subject || '').slice(0, 400), { preheader: String(body.preheader || '').slice(0, 400), body: text.slice(0, 20000) });
+  const goal = ideasFor(String(body.goal || '') || detectGoal(body.subject, text.slice(0, 3000)), brandName());
+  return { ...r, ...goal };
+});
+route('GET', '/api/coach/history', () => clientInsights());
+route('GET', '/api/campaigns/:id/coach', ({ params }) => {
+  const c = need(get('SELECT * FROM campaigns WHERE id=?', params.id), 'Not found');
+  return { tips: sendCoach(resolveAudience(c.audience), { hasAb: !!c.subject_b }) };
+});
 route('GET', '/api/sending', () => sendingState());
 route('POST', '/api/sending/resume', ({ actor }) => { need(isPaused(), 'Sending is not paused.'); resumeSending(actor); return { ok: true }; });
 route('GET', '/api/activity', ({ query }) => ({ rows: recentActivity({ ws: Number(query.client) || 0, limit: Number(query.limit) || 200, before: Number(query.before) || 0 }), clients: listWorkspaces().map((w) => ({ id: w.id, name: w.name })) }));

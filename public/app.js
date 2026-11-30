@@ -125,6 +125,7 @@ async function loadRefs() { [cache.accounts, cache.lists, cache.segments] = awai
 // ---------- editor (HTML / plain text + live preview) ----------
 function createEditor(host, st, opts = {}) {
   st.mode ||= 'html'; st.html ??= ''; st.text ??= ''; st.subject ??= ''; st.preheader ??= '';
+  let coachSoon = null;                                // the subject coach asks again a moment after the writing changes
   let view = store.get('editorView', 'split'); // write | preview | split
   let device = 'desktop', pane = 'email', contactId = '';
   let contacts = [];
@@ -133,6 +134,7 @@ function createEditor(host, st, opts = {}) {
     <div class="field"><label>Subject line <span class="hint" id="ed-count"></span></label><div class="row" style="gap:6px;flex-wrap:nowrap"><input id="ed-subject" style="flex:1;min-width:0" placeholder="e.g. Hi {{first_name|there}}, we have news"><select id="ed-submerge" style="width:auto" title="Put the person’s name in the subject" aria-label="Insert a merge tag in the subject"><option value="">＋ Name</option><option value="{{first_name|there}}">First name</option><option value="{{name}}">Full name</option></select></div></div>
     <div class="field" id="ed-prewrap"><label>Preview text (preheader) <span class="hint">(grey text after the subject in inboxes)</span></label><input id="ed-pre" placeholder="Optional"></div>
   </div>
+  <div id="sc" class="sc-box"></div>
   ${opts.ab ? `<details class="ab-box" ${st.subject_b ? 'open' : ''}><summary class="hint">＋ Test two subject lines (A/B)</summary><div class="field" style="margin-top:8px"><label>Subject B <span class="hint">(half your audience gets this one, and the report shows which wins)</span></label><input id="ed-subb" placeholder="Leave empty for no A/B test"></div></details>` : ''}`}
   ${opts.frame ? '<div class="ed-frame" id="ed-frame"></div>' : ''}
   <div id="ed-choose" class="ed-choose" style="display:none"><h2 style="margin-top:0">How would you like to write this email?</h2><div class="choose-grid">
@@ -241,6 +243,60 @@ function createEditor(host, st, opts = {}) {
     count();
     $('#ed-pre', host).oninput = (e) => { st.preheader = e.target.value; changed(); };
     if (opts.ab) { $('#ed-subb', host).value = st.subject_b || ''; $('#ed-subb', host).oninput = (e) => { st.subject_b = e.target.value; changed(); }; }
+
+    // ----- the subject coach: a score, tips, a phone preview, ideas to start from, and what this client's own history shows
+    {
+      const box = $('#sc', host); let open = false, last = null, seq = 0, hist = null, goal = '';
+      const ICON = { warn: '⚠️', tip: '💡', good: '✅' };
+      const ask = async () => {
+        const mine = ++seq;
+        try { const r = await api('/coach/subject', 'POST', { subject: st.subject, preheader: st.preheader, mode: st.mode, html: st.html, text: st.text, goal }); if (mine === seq) { last = r; paint(); } }
+        catch { /* the coach only helps: it stays quiet if it cannot answer */ }
+      };
+      coachSoon = debounce(ask, 500);
+      const use = (text, asB) => {
+        if (asB) { st.subject_b = text; const b = $('#ed-subb', host); if (b) { b.value = text; const d = b.closest('details'); if (d) d.open = true; } toast('Added as the second subject (B). Check it, then carry on.'); }
+        else { st.subject = text; $('#ed-subject', host).value = text; count(); }
+        changed(); ask();
+      };
+      function paint() {
+        const r = last; if (!r) return;
+        const has = !!(st.subject || '').trim(), top = r.checks.filter((c) => c.level === 'warn').slice(0, 2);
+        const bar = has
+          ? `<span class="sc-pill ${r.grade.replace(' ', '-')}" title="A guide to good practice, not a prediction of how many will open">${r.score}</span><b>${esc(r.grade[0].toUpperCase() + r.grade.slice(1))}</b><span class="hint" style="flex:1;min-width:140px">${top.length ? esc(top[0].text) : 'Nothing to fix. Open the tips for ideas.'}</span>`
+          : '<span>✨ <b>Subject coach</b></span><span class="hint" style="flex:1">Ideas and tips for your subject line</span>';
+        let body = '';
+        if (open) {
+          const ph = r.preview;
+          body = `<div class="sc-body">
+            ${has ? `<div class="hint" style="margin:0 0 4px">How it looks on a phone${ph.phoneCut ? ' (the end is cut off)' : ''}</div><div class="sc-ph"><b>${esc(ph.phone)}</b><span>${esc(ph.phonePre || 'No preview text yet')}</span></div>` : ''}
+            ${has ? `<ul class="sc-list">${r.checks.map((c) => `<li>${ICON[c.level]} ${esc(c.text)}${c.fix ? `<div class="hint">${esc(c.fix)}</div>` : ''}</li>`).join('')}</ul>` : ''}
+            <div class="row" style="gap:8px;align-items:center;margin:10px 0 4px"><b>Ideas to start from</b><select data-sc="goal" style="width:auto">${Object.entries(r.goals).map(([k, l]) => `<option value="${k}" ${k === r.goal ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></div>
+            <ul class="sc-ideas">${r.ideas.map((i, n) => `<li><span>${esc(i.text).replace(/\[([^\]]+)\]/g, '<mark>[$1]</mark>')}<div class="hint">${esc(i.why)}</div></span><span class="row" style="gap:4px"><button type="button" class="small" data-use="${n}">Use</button>${opts.ab ? `<button type="button" class="small" data-useb="${n}" title="Test this one against your subject">Use as B</button>` : ''}</span></li>`).join('')}</ul>
+            <div class="hint">Replace anything in <mark>[brackets]</mark> with your own words. These are starting points, not promises.</div>
+            <div id="sc-hist" style="margin-top:10px"></div></div>`;
+        }
+        box.innerHTML = `<div class="sc-bar"><button type="button" class="small ${open ? '' : 'ghost'}" data-sc="toggle">${open ? '▾ Hide tips' : '▸ Tips and ideas'}</button>${bar}</div>${body}`;
+        if (open) history();
+      }
+      async function history() {
+        const el = $('#sc-hist', box); if (!el) return;
+        if (!hist) { try { hist = await api('/coach/history'); } catch { return; } }
+        const h = hist, rows = h.findings.map((f) => `<li>Subjects with <b>${esc(f.with)}</b> opened <b>${f.withRate}%</b> on average, against <b>${f.withoutRate}%</b> with ${esc(f.without)} <span class="hint">(${f.withCount} and ${f.withoutCount} emails)</span></li>`).join('');
+        el.innerHTML = `<b>What your own emails show</b>${h.emails ? ` <span class="hint">from ${h.emails} sent emails, average open rate ${h.average}%</span>` : ''}
+          ${h.findings.length ? `<ul class="sc-list">${rows}</ul>` : `<p class="hint" style="margin:4px 0">${h.enough ? 'No clear pattern yet in your subject lines.' : 'Send a few more emails (at least 30 people each) and MailPilot will show which wording works for your readers.'}</p>`}
+          ${h.best.length ? `<div class="hint" style="margin-top:4px">Your best so far: ${h.best.map((b) => `“${esc(b.subject)}” (${b.rate}%)`).join(' · ')}</div>` : ''}
+          <div class="hint">${esc(h.note)}</div>`;
+      }
+      box.addEventListener('click', (e) => {
+        const t = e.target.closest('button'); if (!t) return;
+        if (t.dataset.sc === 'toggle') { open = !open; paint(); }
+        else if (t.dataset.use !== undefined) use(last.ideas[+t.dataset.use].text, false);
+        else if (t.dataset.useb !== undefined) use(last.ideas[+t.dataset.useb].text, true);
+      });
+      box.addEventListener('change', (e) => { if (e.target.dataset.sc === 'goal') { goal = e.target.value; ask(); } });
+      ask();
+    }
   }
 
   const renderPreview = guard(async () => {
@@ -258,7 +314,7 @@ function createEditor(host, st, opts = {}) {
     $('#ed-checks', host).innerHTML = spamBox(p.spam) + p.warnings.map((w) => `<div class="${w.level}">${w.level === 'ok' ? '✔' : w.level === 'error' ? '✖' : '⚠'} ${esc(w.msg)}</div>`).join('');
   });
   const livePreview = debounce(renderPreview, 250);
-  const changed = () => { opts.onChange?.(st); if (view !== 'write') livePreview(); };
+  const changed = () => { opts.onChange?.(st); if (view !== 'write') livePreview(); coachSoon?.(); };
   // ---- header and footer switches (campaigns): what Settings → Email header & footer holds can be shown or hidden for this one email
   if (opts.frame) {
     const bar = $('#ed-frame', host);
@@ -602,6 +658,7 @@ views.campaign = async (a, b) => {
         <div><span class="hint">From</span><b>${esc(acc?.name || 'no account chosen')}</b>${acc?.from_email ? ` <span class="hint">${esc(acc.from_email)}</span>` : ''} <a href="#" data-goto="1">Change</a></div>
         <div><span class="hint">Subject</span><b>${c.subject ? esc(c.subject) : '<span style="color:var(--err)">none yet</span>'}</b> <a href="#" data-goto="2">Edit</a></div>
         <div><span class="hint">Format</span><b>${c.mode === 'text' ? '✍ Plain text' : '🧱 HTML email'}</b>${c.subject_b ? ' · A/B subject test' : ''} <a href="#" data-goto="2">Edit</a></div></div></div>
+      <div id="smart"></div>
       <div class="two"><div>
         <div class="card"><h2>Checklist</h2><ul class="check-list" style="list-style:none;padding:0">
         <li>${acc ? '✅' : '✖'} Sending from <b>${esc(acc?.name || 'nobody')}</b></li>
@@ -723,6 +780,10 @@ views.campaign = async (a, b) => {
     $('#t-c', el).onchange = (e) => c.track_clicks = +e.target.checked;
     $$('[name=when]', el).forEach((r) => r.onchange = () => { $('#when-at', el).disabled = r.value !== 'later' || !r.checked; });
     $('#back', el).onclick = () => { step = 2; render(); };
+    if (cid) api(`/campaigns/${cid}/coach`).then((r) => {
+      const box = $('#smart', el); if (!box || !r.tips.length) return;
+      box.innerHTML = `<div class="card"><h2 style="margin-bottom:6px">💡 Before you send</h2><ul class="check-list" style="list-style:none;padding:0;margin:0">${r.tips.map((x) => `<li>${x.level === 'warn' ? '⚠️' : '💡'} ${esc(x.text)}<div class="hint" style="margin-left:22px">${esc(x.fix)}</div></li>`).join('')}</ul><div class="hint" style="margin-top:6px">Advice from your own sending history. You decide: none of this stops you from sending.</div></div>`;
+    }).catch(() => {});
     $('#test', el).onclick = guard(async () => { store.set('testTo', $('#test-to', el).value); await save(); const r = await api('/send-test', 'POST', { campaign_id: cid, account_id: c.account_id, to: $('#test-to', el).value, show_header: c.show_header ?? undefined, show_footer: c.show_footer ?? undefined, mode: c.mode, subject: c.subject, subject_b: c.subject_b, preheader: c.preheader, html: c.html, text: c.text }); toast(`Test sent to ${r.sent} address(es)`); });
     $('#go', el).onclick = guard(async () => {
       await save();

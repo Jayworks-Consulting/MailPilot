@@ -36,6 +36,7 @@ Environment variables are listed in `.env.example` and `HOSTING.md`. The importa
 | `lib/backup.js`, `lib/restore.js` | Daily backups, download, restore |
 | `lib/roles.js` | Who may do what (admin and operator) |
 | `public/qr.js` | QR code generator (no dependency; runs in the browser and in tests) |
+| `lib/coach.js` | The email coach: subject and preheader scoring, ideas, learning from past results, advice before sending |
 | `lib/surveys.js` | Surveys (CSAT, NPS, pick-one): storage, the answer maths, the `{{survey_N}}` email buttons, CSV |
 | `lib/activity.js` | The activity log: what is worth recording (`ACTIONS`), recording and listing it |
 | `lib/clientguard.js` | The client-wide automatic pause (see below) |
@@ -70,6 +71,9 @@ Each client is a **workspace** with its **own SQLite file** (contacts, lists, ca
 3. `lib/render.js` builds each message (personalisation, header and footer, tracked links, open pixel, unsubscribe link and list headers, optional Bcc copy); `lib/mail.js` delivers through the account's provider.
 4. Opens, clicks and unsubscribes come back through the tracking routes; bounces and complaints come from provider webhooks or from `lib/bounces.js` reading the mailbox. They update contacts, suppressions and reports.
 5. The **sink** account type writes the email to a "Test outbox" instead of sending. The **practice client** (`POST /api/workspaces/sample`) uses only that, so a new person can learn without risk.
+
+## The email coach
+`lib/coach.js` is advice, never a gate. `scoreSubject` and `coachPreheader` are **pure** (a subject in, checks out), so every rule is covered by a plain test; `learn` is pure too and only reports a finding when each side has at least 3 emails of 30 or more people and the gap is at least 3 points. `subjectHistory` reads sent campaigns (an A/B test counts as two subject lines) and `sendCoach` reads the audience's recent sending. Routes: `POST /api/coach/subject`, `GET /api/coach/history`, `GET /api/campaigns/:id/coach`. Rules to keep: it must never send text outside this system (there is no AI service behind it), a score is described as a guide and never a prediction, and any number learned from history says how many emails it rests on. To add a check, add one `add(...)` line in `scoreSubject` and a test in `test/coach.test.mjs`.
 
 ## QR codes and signup sources
 - **`public/qr.js`** draws standard QR codes (byte mode, versions 1 to 10, four error-correction levels, up to 213 characters at level M; longer text throws a clear error). It is a plain ES module with no page access, so the form editor imports it in the browser and `test/qr.test.mjs` imports it in Node. There is no scanner on the build machine, so the tests prove a code is valid in three ways: the standard's published constants and worked error-correction example, the mathematical check that every error-correction block is a valid code word, and a small **independent QR reader** in the test that must recover the original text at every level, mask and size. **Scan a printed code with a phone before a big print run.**

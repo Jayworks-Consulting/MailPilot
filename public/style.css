@@ -805,3 +805,15 @@ kbd{border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;paddi
   .qs span{display:none}                                  /* just the magnifier */
   .brand{margin-right:auto}
 }
+
+/* ---------- the subject coach ---------- */
+.sc-box{margin:-2px 0 14px}
+.sc-bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:8px 12px;border:1px solid var(--line);border-radius:10px}
+.sc-pill{display:inline-flex;align-items:center;justify-content:center;min-width:38px;height:28px;padding:0 8px;border-radius:14px;font-weight:700;color:#fff;background:#6b7280}
+.sc-pill.strong{background:#16a34a}.sc-pill.good{background:#65a30d}.sc-pill.needs-work{background:#d97706}.sc-pill.weak{background:#dc2626}
+.sc-body{border:1px solid var(--line);border-top:0;border-radius:0 0 10px 10px;padding:12px;margin-top:-4px}
+.sc-ph{background:#fff;color:#111;border:1px solid #e5e7eb;border-radius:10px;padding:8px 12px;max-width:340px;margin-bottom:8px}
+.sc-ph b,.sc-ph span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sc-ph span{color:#6b7280;font-size:13px}
+.sc-list,.sc-ideas{list-style:none;padding:0;margin:6px 0}.sc-list li{margin:6px 0}
+.sc-ideas li{display:flex;justify-content:space-between;gap:10px;align-items:flex-start;padding:7px 0;border-top:1px solid var(--line)}
+.sc-box mark{background:rgba(250,204,21,.28);color:inherit;border-radius:3px;padding:0 2px}
