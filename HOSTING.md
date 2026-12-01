@@ -122,6 +122,7 @@ Good for a quick demo only. Links stop working whenever your computer is off, an
 - **Emails fail with "timed out" or stay queued:** the host blocks the email port. Use SendGrid, Mailgun or Amazon SES.
 - **Links in emails go to `localhost`:** set **Settings → Public web address** (it is filled in automatically on Render and Fly).
 - **A restore says the file is not valid:** use the `.tar.gz` file from "Download a backup", not a single database file.
+- **"Could not find “api.…”" when sending:** the computer or server could not look up the provider's address, so nothing was sent (MailPilot already tried twice). Check the internet connection first; a VPN, firewall or filtered DNS can block it. Open the address named in the message in a browser to see whether this computer can reach it, then send again. If it keeps happening on a server, restart the service so it picks up a fresh network connection, and check that the host allows outgoing web connections.
 - **Health check:** `https://your-address/healthz` should show `{"ok":true}`.
 
 ## Locations on a server
