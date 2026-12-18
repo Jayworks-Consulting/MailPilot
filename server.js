@@ -40,6 +40,8 @@ import { describe as describeAction, targetName, record as recordActivity, recen
 import { sendingState, isPaused, resumeSending } from './lib/clientguard.js';
 import { scoreSubject, ideasFor, detectGoal, clientInsights, sendCoach, brandName } from './lib/coach.js';
 import * as tfa from './lib/twofactor.js';
+import { atRisk, stoppedBySoft } from './lib/softbounce.js';
+import { recentTransactional } from './lib/transactional.js';
 import { archiveSettings, saveArchiveSettings, messageEmail, archivePage, archiveIndex, archiveFeed } from './lib/archive.js';
 import { privacySettings, privacyView, savePrivacy, checkEmail, captchaHtml, captchaOn, captchaToken, verifyCaptcha, recordConsent, recordConfirmation, preferenceLists, savePreferences, exportData, eraseContact } from './lib/privacy.js';
 import { TEMPLATES as SURVEY_TEMPLATES, getSurvey, createSurvey, updateSurvey, setSurveyStatus, deleteSurvey, scaleOf, isValidAnswer, hasFirstQuestion, validateSubmission, saveSubmission, myAnswers, cleanSurvey, cleanTheme as cleanSurveyTheme, tooManyAnonymous, results as surveyResults, exportCsv as surveyCsv, responseCount as surveyResponses, sentCount as surveySent, publicLink, expandSurveyTags, previewBlock as surveyEmailBlock, notOpen as surveysNotOpen, QTYPES as SURVEY_QTYPES } from './lib/surveys.js';
@@ -1124,6 +1126,7 @@ route('POST', '/api/deliverability/domain', async ({ body }) => { const r = awai
 // the whole picture: one score, what to fix first, the weekly trend
 route('GET', '/api/deliverability/health', () => ({ ...healthReport({ baseUrl: baseUrl() }), trend: weeklyTrend(8) }));
 route('GET', '/api/deliverability/settings', () => delivSettings());
+route('GET', '/api/deliverability/soft', () => ({ settings: delivSettings(), people: atRisk(50), stopped: stoppedBySoft() }));
 route('PUT', '/api/deliverability/settings', ({ body }) => saveDelivSettings({ ...delivSettings(), ...body }));
 // people who were emailed several times lately and never opened or clicked: download them, or tag them to win them back
 const unengagedRows = (days) => {
@@ -1587,7 +1590,7 @@ async function handleV1(req, res, url) {
   try {
     let body = {};
     if (req.method === 'POST') { const raw = await readBody(req); if (raw.length > 200000) return json(413, { error: 'That request is too large.' }); body = raw.trim() ? JSON.parse(raw) : {}; }
-    const [code, out] = v1Route(req.method, url.pathname.slice(7), Object.fromEntries(url.searchParams), body, key);
+    const [code, out] = await v1Route(req.method, url.pathname.slice(7), Object.fromEntries(url.searchParams), body, key);
     return json(code, out);
   } catch (e) { return json(e instanceof SyntaxError ? 400 : e.status || 500, { error: e instanceof SyntaxError ? 'The request body must be JSON.' : e.message }); }
 }
@@ -1711,6 +1714,7 @@ sel.onchange = load; document.getElementById('rp-print').onclick = () => print()
 
 // ---------- provider webhooks (bounces / complaints from SendGrid, Mailgun, Amazon SES) ----------
 const webhookSecret = () => { let s = getSetting('webhook_secret'); if (!s) { s = newToken(); setSetting('webhook_secret', s); } return s; };
+route('GET', '/api/transactional', () => recentTransactional());
 route('GET', '/api/webhooks', () => ({ base: baseUrl(), secret: webhookSecret() }));
 
 function unsubscribeEmail(email, reason) {
@@ -1723,7 +1727,7 @@ function handleProviderEvent(kind, email, token, hard = true) {
   if (!email) return;
   if (kind === 'unsub') return unsubscribeEmail(email, 'unsubscribe');
   applyBounce({ kind, hard, recipient: email, token: token || null }, 'provider webhook');
-  if (!get('SELECT 1 x FROM contacts WHERE email=?', email)) suppress(email, kind === 'complaint' ? 'complaint' : 'bounce');
+  if (hard && !get('SELECT 1 x FROM contacts WHERE email=?', email)) suppress(email, kind === 'complaint' ? 'complaint' : 'bounce');
 }
 
 async function handleWebhook(req, res, url) {
@@ -1735,7 +1739,8 @@ async function handleWebhook(req, res, url) {
   try {
     if (m[2] === 'sendgrid') {
       for (const e of Array.isArray(payload) ? payload : [payload]) {
-        if (e.event === 'bounce' || (e.event === 'dropped' && /bounced|invalid/i.test(e.reason || ''))) handleProviderEvent('bounce', e.email, e.token, true);
+        if (e.event === 'bounce' && String(e.type || '').toLowerCase() === 'blocked') handleProviderEvent('bounce', e.email, e.token, false);   // blocked = a temporary refusal
+        else if (e.event === 'bounce' || (e.event === 'dropped' && /bounced|invalid/i.test(e.reason || ''))) handleProviderEvent('bounce', e.email, e.token, true);
         else if (e.event === 'spamreport') handleProviderEvent('complaint', e.email, e.token);
         else if (e.event === 'unsubscribe' || e.event === 'group_unsubscribe') handleProviderEvent('unsub', e.email);
       }
@@ -1743,7 +1748,8 @@ async function handleWebhook(req, res, url) {
       // Brevo: one event per request, or a list: { event: 'hard_bounce' | 'blocked' | 'invalid_email' | 'spam' | 'unsubscribed' | …, email, tags: ['mp-<token>'] }
       for (const e of [].concat(Array.isArray(payload) ? payload : payload.events || payload)) {
         const ev = String(e?.event || '').toLowerCase().replace(/[\s-]/g, '_'), tags = [].concat(e?.tags || e?.tag || []).map(String), tok = tags.map((t) => /^mp-([a-f0-9]+)$/i.exec(t)?.[1]).find(Boolean);
-        if (['hard_bounce', 'hardbounce', 'blocked', 'invalid_email', 'invalid'].includes(ev)) handleProviderEvent('bounce', e.email, tok, true);
+        if (['soft_bounce', 'softbounce'].includes(ev)) handleProviderEvent('bounce', e.email, tok, false);
+        else if (['hard_bounce', 'hardbounce', 'blocked', 'invalid_email', 'invalid'].includes(ev)) handleProviderEvent('bounce', e.email, tok, true);
         else if (['spam', 'complaint', 'complained'].includes(ev)) handleProviderEvent('complaint', e.email, tok);
         else if (['unsubscribed', 'unsubscribe', 'list_addition_unsubscribed'].includes(ev)) handleProviderEvent('unsub', e.email);
       }
@@ -1771,6 +1777,7 @@ async function handleWebhook(req, res, url) {
         const n = safeJson(payload.Message, {});
         const tok = (n.mail?.tags?.token || [])[0];
         if (n.notificationType === 'Bounce' && n.bounce?.bounceType === 'Permanent') for (const r of n.bounce.bouncedRecipients || []) handleProviderEvent('bounce', r.emailAddress, tok, true);
+        else if (n.notificationType === 'Bounce' && n.bounce?.bounceType === 'Transient') for (const r of n.bounce.bouncedRecipients || []) handleProviderEvent('bounce', r.emailAddress, tok, false);
         else if (n.notificationType === 'Complaint') for (const r of n.complaint?.complainedRecipients || []) handleProviderEvent('complaint', r.emailAddress, tok);
       }
     }

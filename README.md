@@ -337,6 +337,15 @@ Let people subscribe from your website. Open **Forms**, pick a ready-made start 
 - **Calendar:** what was sent, what is scheduled, and which drafts are waiting, with approval status. Tick **All clients** to see everyone at once; click an item to open it (it switches client for you).
 - **Client portal:** one private page per client showing what is **waiting for their approval**, what is coming up, what was sent recently and the headline results. Reports page, "Client portal". No password; totals only, never contact details.
 
+## Transactional email (one email to one person, from your own software)
+`POST /api/v1/send` sends a single email, for receipts, password resets and booking confirmations. Make the email on the **Templates** page with tags like `{{order_number}}`, then call it with the person's address and your values:
+
+```
+curl -X POST https://your-mailpilot/api/v1/send -H "Authorization: Bearer YOUR_KEY" -H "Content-Type: application/json" \
+  -d '{"to":"ada@example.com","template":"Order receipt","data":{"order_number":"1042","total":"£59.00"}}'
+```
+Instead of `template` (name or number) you can send `subject` with `html` or `text`. Optional: `account` (sending account name or number; the first working one is used otherwise), `reply_to`, and `idempotency_key` so a retry within 24 hours never sends twice. Differences from campaigns, on purpose: **no unsubscribe footer, no header or footer frame and no tracking**; people who unsubscribed from your newsletters still get it, but addresses that **bounced, complained or were erased** do not (the call answers 409); nobody is added to your contacts. Values you send are made safe for HTML, and names ending in `_url` must be full `http(s)` addresses. A failed send answers 502 with the reason; a permanently refused address is added to the do-not-email list. The same 120-requests-a-minute limit applies. The last sends are listed in Settings → Connect other tools.
+
 ## Connecting other tools (API and webhooks)
 
 In **Settings → Connect other tools**, each client can have **API keys** (a website form, Zapier or Make can then add contacts, add or remove tags, unsubscribe, and read lists) and **webhooks** (MailPilot calls your URL when someone subscribes or unsubscribes, a tag is added, an email bounces, a client approves, a campaign finishes, and more; opens and clicks are available too). A key only ever sees its own client. Webhooks are signed (HMAC-SHA256), retried if your tool is down, and cannot be pointed at private networks. The API is rate-limited to 120 requests a minute per key, and people who unsubscribed can never be added back through it.
@@ -380,6 +389,9 @@ A three-pane mailbox: **folders** (with unread counts) on the left, the **messag
 - Tracking: opens, link clicks, unsubscribes, per-link and per-recipient report
 - Automations: welcome/drip series triggered when a contact joins a list
 - Inbox (IMAP) with reply, quick one-off emails, Test Outbox
+
+## Soft bounces
+A **soft bounce** is a temporary refusal: a full inbox, a busy server, greylisting. MailPilot now counts them instead of ignoring them. One means nothing and the person stays subscribed; **three soft bounces within 30 days, with no open or click in between**, are treated as a bounce: the address is marked bounced, put on the do-not-email list (reason *soft bounce*) and its automations stop. Change the number (or choose *never stop, only count*) and the period under **Deliverability → Safety settings → Soft bounces**, where you also see who is having trouble and how many more it takes. Soft bounces come from the receiving server's "try again later" answers when sending, from bounce messages in your inbox, and from provider reports (Brevo `soft_bounce`, Amazon SES transient bounces, SendGrid `blocked`). The same email reported twice counts once.
 
 ## Deliverability tools (Deliverability page)
 1. **Domain check** — looks up SPF, DKIM, DMARC and MX for your sending domain and tells you exactly what to fix.
