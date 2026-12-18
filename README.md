@@ -390,6 +390,12 @@ A three-pane mailbox: **folders** (with unread counts) on the left, the **messag
 - Automations: welcome/drip series triggered when a contact joins a list
 - Inbox (IMAP) with reply, quick one-off emails, Test Outbox
 
+## Import modes and the import report
+**Contacts → Import** asks what the import should do: *add and update* (the default), *add new people only* (existing people untouched), *add and replace existing details* (the file becomes the truth for name, details and tags), *unsubscribe these people* (from one list, or from everything), *block these people* (even strangers, so they can never be emailed or added again) and *remove these people from a list*. **Check first** runs the whole import and undoes it, so you see how many would be added, updated, skipped or rejected before anything changes. After an import you can download a CSV of every row that needed a look (row number, email, what happened). People who unsubscribed or bounced are never re-added by any import.
+
+## List insights
+In **Contacts**, the ⋯ menu of a list has **📊 List insights**: how many people can be emailed, joined versus left per day (30 to 365 days), how engaged they are (active this month, last 3 months, gone quiet, not emailed yet), where they signed up, the biggest email providers, and how recent campaigns to this list performed. Join dates are recorded from now on; for people who were already on a list, the day they were created is used.
+
 ## Branded public pages
 Settings → General → **Look of public pages**: the unsubscribe, preference, delete-my-data, thank-you and "not found" pages, and the public archive, wear the client's brand (logo or name, and colour, from the Templates → Brand page) on a soft tinted background. You can turn the brand off, hide the logo, pick a font (modern, classic, friendly, typewriter), set the background colour and the corner roundness, add a small line at the bottom (an address or a thank-you), and add your own CSS (for example `.mp-card { border: 2px solid #111 }`; the page is a `.mp-card` with `.mp-btn` buttons). A live preview updates as you change things. Your CSS cannot load other files or close the style block.
 

@@ -1053,21 +1053,57 @@ function editContact(c) {
   if (c) $('#k-del', m.el).onclick = guard(async () => { if (confirm('Delete this contact?')) { await api('/contacts/bulk', 'POST', { ids: [c.id], action: 'delete' }); m.close(); route(); } });
 }
 
+const IMPORT_HELP = {
+  add: 'New people are added. People already here keep their details and get any new ones from the file.',
+  new: 'Only people who are not in your contacts yet are added. Existing people are left exactly as they are.',
+  overwrite: 'New people are added. For people already here, their name, details and tags become what the file says.',
+  unsubscribe: 'Everyone in the file is unsubscribed: from the list you pick, or from everything if you pick “everywhere”. Nobody new is added.',
+  blocklist: 'Everyone in the file is blocked, even if they are not in your contacts, so they can never be emailed or added again.',
+  remove: 'Everyone in the file is taken off the list you pick. They stay in your contacts and keep their other lists.',
+};
 function importModal() {
   const m = modal(`<h2>Import contacts</h2><p class="sub">Paste emails (one per line) or a CSV with columns like <code>email, first_name, last_name, company</code> — extra columns become {{merge fields}}.</p>
-    <div class="field"><textarea id="i-csv" rows="8" placeholder="jane@example.com&#10;or&#10;email,first_name,company&#10;jane@example.com,Jane,Acme"></textarea></div>
+    <div class="field"><textarea id="i-csv" rows="7" placeholder="jane@example.com&#10;or&#10;email,first_name,company&#10;jane@example.com,Jane,Acme"></textarea></div>
     <div class="field"><input type="file" id="i-file" accept=".csv,.txt,text/csv,text/plain"></div>
-    <div class="two"><div class="field"><label>Add to list</label><select id="i-list"><option value="">— new list —</option>${cache.lists.map((l) => `<option value="${l.id}">${esc(l.name)}</option>`).join('')}</select></div>
-    <div class="field"><label>New list name</label><input id="i-new" value="Imported ${new Date().toLocaleDateString()}"></div></div>
-    <div class="field"><label>Tags for these contacts <span class="hint">(optional)</span></label><input id="i-tags"></div>
-    <p class="hint">Only import people who agreed to hear from you. Contacts who previously unsubscribed are never re-subscribed.</p>
-    <div class="row"><button class="primary" id="i-go">Import</button><button id="i-x">Cancel</button></div><div id="i-res"></div>`);
-  $('#i-x', m.el).onclick = m.close;
-  $('#i-file', m.el).onchange = async (e) => { const f = e.target.files[0]; if (f) $('#i-csv', m.el).value = await f.text(); };
-  $('#i-go', m.el).onclick = guard(async () => {
-    const r = await api('/contacts/import', 'POST', { csv: $('#i-csv', m.el).value, listId: $('#i-list', m.el).value || null, newListName: $('#i-new', m.el).value, tags: $('#i-tags', m.el).value });
-    $('#i-res', m.el).innerHTML = `<div class="card" style="margin-top:14px">✅ <b>${r.added}</b> added to <b>${esc((CLIENTS.find((c) => String(c.id) === WS) || {}).name || 'this client')}</b> ·<b>${r.updated}</b> updated · ${r.duplicates} duplicates in file · <b>${r.invalid}</b> invalid${r.invalidSamples.length ? ` (${r.invalidSamples.map(esc).join(', ')})` : ''}${r.skippedUnsubscribed ? ` · ${r.skippedUnsubscribed} previously unsubscribed (kept unsubscribed)` : ''}${r.suppressed ? ` · ${r.suppressed} on your suppression list (skipped)` : ''}${r.blocked ? ` · ${r.blocked} skipped by your signup rules (throw-away or blocked email domains${r.blockedSamples?.length ? ': ' + r.blockedSamples.map(esc).join(', ') : ''})` : ''}</div>`;
-    $('#i-go', m.el).textContent = 'Import more'; setTimeout(() => route(), 50);
+    <div class="field"><label>What should this import do?</label><select id="i-mode">
+      <option value="add">Add and update people</option><option value="new">Add new people only</option><option value="overwrite">Add, and replace existing details</option>
+      <option value="unsubscribe">Unsubscribe these people</option><option value="blocklist">Block these people</option><option value="remove">Remove these people from a list</option></select>
+      <p class="hint" id="i-help" style="margin:6px 0 0"></p></div>
+    <div class="two"><div class="field"><label id="i-list-l">Add to list</label><select id="i-list"></select></div>
+    <div class="field" id="i-new-f"><label>New list name</label><input id="i-new" value="Imported ${new Date().toLocaleDateString()}"></div></div>
+    <div class="field" id="i-tags-f"><label>Tags for these contacts <span class="hint">(optional)</span></label><input id="i-tags"></div>
+    <p class="hint" id="i-warn">Only import people who agreed to hear from you. Contacts who previously unsubscribed are never re-subscribed.</p>
+    <div class="row"><button class="primary" id="i-go">Import</button><button id="i-check" title="Shows what would happen without changing anything">Check first</button><button id="i-x">Cancel</button></div><div id="i-res"></div>`);
+  const el = (id) => $(id, m.el), listOpts = (first) => `<option value="">${first}</option>` + cache.lists.map((l) => `<option value="${l.id}">${esc(l.name)}</option>`).join('');
+  let last = null;
+  const sync = () => {
+    const mode = el('#i-mode').value, adds = ['add', 'new', 'overwrite'].includes(mode), keep = el('#i-list').value;
+    el('#i-help').textContent = IMPORT_HELP[mode];
+    el('#i-list-l').textContent = adds ? 'Add to list' : mode === 'remove' ? 'Remove from list' : 'Which list';
+    el('#i-list').innerHTML = listOpts(adds ? '— new list —' : mode === 'remove' ? '— pick a list —' : mode === 'unsubscribe' ? '— everywhere (all emails) —' : '— everywhere —'); el('#i-list').value = keep;
+    if (mode === 'blocklist') { el('#i-list').value = ''; el('#i-list').disabled = true; } else el('#i-list').disabled = false;
+    el('#i-new-f').style.display = adds && !el('#i-list').value ? '' : 'none'; el('#i-tags-f').style.display = adds ? '' : 'none';
+    el('#i-warn').style.display = adds ? '' : 'none';
+  };
+  el('#i-mode').onchange = sync; el('#i-list').onchange = sync; sync();
+  el('#i-x').onclick = m.close;
+  el('#i-file').onchange = async (e) => { const f = e.target.files[0]; if (f) el('#i-csv').value = await f.text(); };
+  const body = (dryRun) => ({ csv: el('#i-csv').value, listId: el('#i-list').value || null, newListName: el('#i-new').value, tags: el('#i-tags').value, mode: el('#i-mode').value, dryRun });
+  const show = (r) => {
+    const n = (v, w) => (v ? `<li><b>${v}</b> ${w}</li>` : '');
+    const items = [n(r.added, r.dryRun ? 'would be added' : `added to <b>${esc((CLIENTS.find((c) => String(c.id) === WS) || {}).name || 'this client')}</b>`), n(r.updated, r.dryRun ? 'would be updated' : 'updated'), n(r.skippedExisting, 'already here, left untouched'), n(r.unsubscribed, r.dryRun ? 'would be unsubscribed' : 'unsubscribed'), n(r.blocklisted, r.dryRun ? 'would be blocked' : 'blocked'), n(r.removed, r.dryRun ? 'would be removed from the list' : 'removed from the list'), n(r.notFound, 'not found'), n(r.duplicates, 'repeated in the file'), n(r.invalid, `not valid email addresses${r.invalidSamples.length ? ` (${r.invalidSamples.map(esc).join(', ')})` : ''}`), n(r.skippedUnsubscribed, 'unsubscribed earlier (kept unsubscribed)'), n(r.suppressed, 'on your block list (skipped)'), n(r.blocked, `skipped by your signup rules${r.blockedSamples?.length ? ': ' + r.blockedSamples.map(esc).join(', ') : ''}`)].join('');
+    el('#i-res').innerHTML = `<div class="card" style="margin-top:14px"><b>${r.dryRun ? '🔍 Check only: nothing was changed' : '✅ Done'}</b> · ${r.rows} ${r.rows === 1 ? 'row' : 'rows'} read<ul style="margin:8px 0 0 18px;padding:0">${items || '<li>Nothing to do.</li>'}</ul>${r.problems.length ? `<p style="margin:10px 0 0"><button class="small" id="i-rep">⬇ Download the ${r.problems.length} rows that need a look (CSV)</button></p>` : ''}</div>`;
+    const rep = el('#i-rep'); if (rep) rep.onclick = () => {
+      const q = (v) => '"' + String(v ?? '').replace(/"/g, '""') + '"', csv = 'row,email,what happened\n' + r.problems.map((p) => [p.row, q(p.email), q(p.reason)].join(',')).join('\n');
+      const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'import-report.csv'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    };
+  };
+  el('#i-check').onclick = guard(async () => { last = await api('/contacts/import', 'POST', body(true)); show(last); });
+  el('#i-go').onclick = guard(async () => {
+    const mode = el('#i-mode').value;
+    if (['unsubscribe', 'blocklist', 'remove'].includes(mode) && !confirm(`${IMPORT_HELP[mode]}\n\nDo this now? Use “Check first” if you want to see the numbers before anything changes.`)) return;
+    const r = await api('/contacts/import', 'POST', body(false)); show(r);
+    el('#i-go').textContent = 'Import more'; setTimeout(() => route(), 50);
   });
 }
 

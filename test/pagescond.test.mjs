@@ -19,7 +19,7 @@ const PS = await import('../lib/pagestyle.js');
 const ada = { email: 'ada@x.com', first_name: 'Ada', fields: JSON.stringify({ plan: 'Pro', seats: '12', city: 'Lagos' }), tags: 'vip,beta' };
 db.run("INSERT INTO lists(name,created_at) VALUES('Weekly news',1),('Offers',1)");
 db.run("INSERT INTO contacts(email,first_name,tags,created_at) VALUES('ada@x.com','Ada','vip,beta',1)");
-db.run('INSERT INTO list_members VALUES(1,1)');
+db.run('INSERT INTO list_members(list_id,contact_id) VALUES(1,1)');
 const adaRow = { ...ada, id: 1 };
 const out = (src, c = adaRow) => mergeTags(src, require_data(c));
 function require_data(c) { return contactDataOf(c); }
@@ -92,7 +92,7 @@ test('a page wears the brand, and a light brand colour still gets readable butto
 db.run("INSERT INTO messages(campaign_id,contact_id,status,token,created_at,send_at,sent_at) VALUES(NULL,1,'sent','ab01cdcdcdcdcdcdcdcdcdcd',1,1,1)");
 db.run("INSERT INTO contacts(email,first_name,created_at) VALUES('bounce@x.com','Bo',1),('soft@x.com','So',1),('un@x.com','Un',1),('spam@x.com','Sp',1),('api@x.com','Ap',1)");
 db.run("INSERT INTO accounts(name,type,host,port,from_name,from_email,created_at) VALUES('A','smtp','smtp.example.test',587,'A','a@example.test',1)");
-db.run("INSERT INTO lists(name,created_at) VALUES('Sendable',1)"); db.run('INSERT INTO list_members VALUES(3,1)');
+db.run("INSERT INTO lists(name,created_at) VALUES('Sendable',1)"); db.run('INSERT INTO list_members(list_id,contact_id) VALUES(3,1)');
 db.run("INSERT INTO campaigns(name,account_id,subject,mode,html,audience,status,created_at) VALUES('Broken',1,'Hi','html','<p>{{#if tag = vip}}oops</p>','{\"lists\":[3]}','draft',1)");
 db.closeAllDbs();
 const port = 4600 + Math.floor(Math.random() * 90), base = `http://127.0.0.1:${port}`;

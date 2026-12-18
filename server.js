@@ -43,6 +43,7 @@ import * as tfa from './lib/twofactor.js';
 import { atRisk, stoppedBySoft } from './lib/softbounce.js';
 import * as texts from './lib/texts.js';
 import { handlers as apiHandlers } from './lib/apiV1.js';
+import { listInsights } from './lib/listinsights.js';
 import { renderPage, pageStyle, savePageStyle, samplePage, brandNow, FONTS as PAGE_FONTS } from './lib/pagestyle.js';
 import { t as tr, pageLang, dirOf, languageSetting, saveLanguage, languageList } from './lib/i18n.js';
 import { recentTransactional } from './lib/transactional.js';
@@ -104,11 +105,24 @@ function parseCSV(text) {
 const csvCell = (v) => { v = String(v ?? ''); return /[",\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };
 const snake = (s) => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
 
-function importContacts({ csv, listId, newListName, tags }) {
+/** What an import may do with the people in the file. Everything but "add" and "new" leaves new people out of your contacts. */
+export const IMPORT_MODES = {
+  add: 'Add new people and update the ones already here',
+  new: 'Add new people only, leave existing people untouched',
+  overwrite: 'Add new people and replace the details of existing people with the file',
+  unsubscribe: 'Unsubscribe everyone in the file (from the chosen list, or from everything)',
+  blocklist: 'Block everyone in the file: never email them again',
+  remove: 'Remove everyone in the file from the chosen list',
+};
+const ROLLBACK = new Error('dry run');
+
+function importContacts({ csv, listId, newListName, tags, mode = 'add', dryRun = false }) {
+  mode = Object.prototype.hasOwnProperty.call(IMPORT_MODES, mode) ? mode : 'add';
   const rows = parseCSV(csv);
   if (!rows.length) throw new Error('No rows found. Paste a list of emails or a CSV with an "email" column.');
   let header = null;
   if (!rows[0].some((c) => c.includes('@'))) header = rows.shift().map(snake);
+  const firstRow = header ? 2 : 1;
   const col = (names) => header ? header.findIndex((h) => names.includes(h)) : -1;
   let ie = header ? col(['email', 'e_mail', 'email_address', 'emailaddress', 'mail']) : -1;
   if (header && ie < 0) throw new Error('Could not find an "email" column in the header row.');
@@ -118,49 +132,86 @@ function importContacts({ csv, listId, newListName, tags }) {
   const itags = col(['tags', 'tag']);
   const iphone = col(['phone', 'mobile', 'phone_number', 'phonenumber', 'cell', 'whatsapp', 'telephone']);
   const used = new Set([ie, ifn, iln, iname, itags, iphone]);
-  const res = { added: 0, updated: 0, invalid: 0, duplicates: 0, skippedUnsubscribed: 0, suppressed: 0, blocked: 0, blockedSamples: [], invalidSamples: [] };
+  const changesPeople = ['add', 'new', 'overwrite'].includes(mode);
+  need(mode !== 'remove' || listId, 'Pick the list to remove these people from.');
+  need(!listId || get('SELECT id FROM lists WHERE id=?', Number(listId)), 'That list no longer exists.');
+  const res = { mode, dryRun: !!dryRun, rows: rows.length, added: 0, updated: 0, invalid: 0, duplicates: 0, skippedUnsubscribed: 0, skippedExisting: 0, suppressed: 0, blocked: 0, unsubscribed: 0, blocklisted: 0, removed: 0, notFound: 0, blockedSamples: [], invalidSamples: [], problems: [] };
+  const problem = (row, email, reason) => { if (res.problems.length < 1000) res.problems.push({ row, email, reason }); };
   const priv = privacySettings();
   const sup = new Set(all('SELECT email FROM suppressions').map((r) => r.email.toLowerCase()));
   const seen = new Set();
   const touched = [], tagEvents = [];
   let lid = listId ? Number(listId) : null;
-  tx(() => {
-    if (!lid && newListName) lid = Number(run('INSERT INTO lists(name,created_at) VALUES(?,?)', newListName.trim(), now()).lastInsertRowid);
-    for (const r of rows) {
-      let email = (header ? r[ie] : r.find((c) => c.includes('@')) ?? r[0] ?? '').trim().toLowerCase();
-      const m = email.match(/<([^>]+)>/); if (m) email = m[1];
-      if (!isEmail(email)) { res.invalid++; if (res.invalidSamples.length < 5) res.invalidSamples.push(email || '(blank)'); continue; }
-      if (sup.has(email)) { res.suppressed++; continue; }
-      if (!checkEmail(email, priv).ok) { res.blocked++; if (res.blockedSamples.length < 5) res.blockedSamples.push(email); continue; }
-      if (seen.has(email)) { res.duplicates++; continue; }
-      seen.add(email);
-      let fn = ifn >= 0 ? (r[ifn] || '').trim() : '', ln = iln >= 0 ? (r[iln] || '').trim() : '';
-      if (iname >= 0 && !fn && !ln) { const parts = (r[iname] || '').trim().split(/\s+/); fn = parts.shift() || ''; ln = parts.join(' '); }
-      const phone = iphone >= 0 ? texts.normalizePhone(r[iphone], texts.textSettings().country) : '';          // a number only; being on the list does not mean they agreed to texts
-      const fields = {};
-      if (header) header.forEach((h, i) => { if (!used.has(i) && h && (r[i] || '').trim()) fields[h] = r[i].trim(); });
-      const rowTags = [tags, itags >= 0 ? r[itags] : ''].filter(Boolean).join(',').split(/[,;|]/).map((t) => t.trim()).filter(Boolean);
-      const ex = get('SELECT * FROM contacts WHERE email=?', email);
-      let cid;
-      if (ex) {
-        cid = ex.id;
-        const mf = { ...safeJson(ex.fields, {}), ...fields };
-        const mt = [...new Set([...(ex.tags || '').split(',').map((t) => t.trim()).filter(Boolean), ...rowTags])].join(',');
-        { const had = new Set(tagList(ex.tags).map((t) => t.toLowerCase())); for (const t of rowTags) if (!had.has(t.toLowerCase())) tagEvents.push([ex.id, t]); }
-        run('UPDATE contacts SET first_name=?, last_name=?, fields=?, tags=? WHERE id=?', fn || ex.first_name, ln || ex.last_name, JSON.stringify(mf), mt, cid);
-        if (phone && !ex.phone) run('UPDATE contacts SET phone=? WHERE id=?', phone, cid);
-        res.updated++;
-        if (ex.status !== 'subscribed') { res.skippedUnsubscribed++; continue; }
-      } else {
-        cid = Number(run('INSERT INTO contacts(email,first_name,last_name,fields,tags,created_at) VALUES(?,?,?,?,?,?)',
-          email, fn, ln, JSON.stringify(fields), [...new Set(rowTags)].join(','), now()).lastInsertRowid);
-        if (phone) run('UPDATE contacts SET phone=? WHERE id=?', phone, cid);
-        res.added++;
-        for (const t of new Set(rowTags)) tagEvents.push([cid, t]);
-      }
-      if (lid) { run('INSERT OR IGNORE INTO list_members(list_id,contact_id) VALUES(?,?)', lid, cid); touched.push(cid); }
-    }
-  });
+  try {
+    tx(() => {
+      if (changesPeople && !lid && newListName && !dryRun) lid = Number(run('INSERT INTO lists(name,created_at) VALUES(?,?)', String(newListName).trim(), now()).lastInsertRowid);
+      rows.forEach((r, n) => {
+        const rowNo = n + firstRow;
+        let email = (header ? r[ie] : r.find((c) => c.includes('@')) ?? r[0] ?? '').trim().toLowerCase();
+        const m = email.match(/<([^>]+)>/); if (m) email = m[1];
+        if (!isEmail(email)) { res.invalid++; if (res.invalidSamples.length < 5) res.invalidSamples.push(email || '(blank)'); problem(rowNo, email, 'Not a valid email address'); return; }
+        if (seen.has(email)) { res.duplicates++; problem(rowNo, email, 'Appears more than once in the file'); return; }
+        seen.add(email);
+        const ex = get('SELECT * FROM contacts WHERE email=?', email);
+
+        // ---- modes that act on people already known
+        if (mode === 'unsubscribe') {
+          if (!ex) { res.notFound++; problem(rowNo, email, 'Not in your contacts'); return; }
+          if (lid) { run('INSERT OR IGNORE INTO list_optouts(contact_id,list_id,at) VALUES(?,?,?)', ex.id, lid, now()); res.unsubscribed++; return; }
+          if (ex.status === 'subscribed') run("UPDATE contacts SET status='unsubscribed' WHERE id=?", ex.id);
+          suppress(email, 'unsubscribe'); res.unsubscribed++; return;
+        }
+        if (mode === 'blocklist') {
+          if (sup.has(email)) { res.suppressed++; problem(rowNo, email, 'Already blocked'); return; }
+          suppress(email, 'blocked by import'); sup.add(email);
+          if (ex && ex.status === 'subscribed') run("UPDATE contacts SET status='unsubscribed' WHERE id=?", ex.id);
+          res.blocklisted++; return;
+        }
+        if (mode === 'remove') {
+          if (!ex) { res.notFound++; problem(rowNo, email, 'Not in your contacts'); return; }
+          const had = run('DELETE FROM list_members WHERE list_id=? AND contact_id=?', lid, ex.id).changes;
+          if (had) res.removed++; else { res.notFound++; problem(rowNo, email, 'Was not on this list'); }
+          return;
+        }
+
+        // ---- modes that add people
+        if (sup.has(email)) { res.suppressed++; problem(rowNo, email, 'Unsubscribed or bounced before, never re-added'); return; }
+        if (!checkEmail(email, priv).ok) { res.blocked++; if (res.blockedSamples.length < 5) res.blockedSamples.push(email); problem(rowNo, email, 'Blocked by your signup protection rules'); return; }
+        if (ex && mode === 'new') {
+          res.skippedExisting++; problem(rowNo, email, 'Already in your contacts (left untouched)');
+          if (lid && ex.status === 'subscribed') { run('INSERT OR IGNORE INTO list_members(list_id,contact_id) VALUES(?,?)', lid, ex.id); touched.push(ex.id); }
+          return;
+        }
+        let fn = ifn >= 0 ? (r[ifn] || '').trim() : '', ln = iln >= 0 ? (r[iln] || '').trim() : '';
+        if (iname >= 0 && !fn && !ln) { const parts = (r[iname] || '').trim().split(/\s+/); fn = parts.shift() || ''; ln = parts.join(' '); }
+        const phone = iphone >= 0 ? texts.normalizePhone(r[iphone], texts.textSettings().country) : '';          // a number only; being on the list does not mean they agreed to texts
+        const fields = {};
+        if (header) header.forEach((h, i) => { if (!used.has(i) && h && (r[i] || '').trim()) fields[h] = r[i].trim(); });
+        const rowTags = [tags, itags >= 0 ? r[itags] : ''].filter(Boolean).join(',').split(/[,;|]/).map((t) => t.trim()).filter(Boolean);
+        let cid;
+        if (ex) {
+          cid = ex.id;
+          const over = mode === 'overwrite';
+          const mf = over ? fields : { ...safeJson(ex.fields, {}), ...fields };
+          const mt = over ? [...new Set(rowTags)].join(',') : [...new Set([...(ex.tags || '').split(',').map((t) => t.trim()).filter(Boolean), ...rowTags])].join(',');
+          { const had = new Set(tagList(ex.tags).map((t) => t.toLowerCase())); for (const t of rowTags) if (!had.has(t.toLowerCase())) tagEvents.push([ex.id, t]); }
+          run('UPDATE contacts SET first_name=?, last_name=?, fields=?, tags=? WHERE id=?', over ? fn : fn || ex.first_name, over ? ln : ln || ex.last_name, JSON.stringify(mf), mt, cid);
+          if (phone && (over || !ex.phone)) run('UPDATE contacts SET phone=? WHERE id=?', phone, cid);
+          res.updated++;
+          if (ex.status !== 'subscribed') { res.skippedUnsubscribed++; problem(rowNo, email, 'Details updated, but not added to the list: this person unsubscribed'); return; }
+        } else {
+          cid = Number(run('INSERT INTO contacts(email,first_name,last_name,fields,tags,created_at) VALUES(?,?,?,?,?,?)',
+            email, fn, ln, JSON.stringify(fields), [...new Set(rowTags)].join(','), now()).lastInsertRowid);
+          if (phone) run('UPDATE contacts SET phone=? WHERE id=?', phone, cid);
+          res.added++;
+          for (const t of new Set(rowTags)) tagEvents.push([cid, t]);
+        }
+        if (changesPeople && (lid || dryRun)) { if (lid) run('INSERT OR IGNORE INTO list_members(list_id,contact_id) VALUES(?,?)', lid, cid); touched.push(cid); }
+      });
+      if (dryRun) throw ROLLBACK;     // look, don't touch: everything above is undone
+    });
+  } catch (e) { if (e !== ROLLBACK) throw e; }
+  if (dryRun) { res.problems = res.problems.slice(0, 1000); return res; }
   if (lid && touched.length) enrollInAutomations(lid, touched);
   for (const [cid, t] of tagEvents) { emit('tag_added', { contact_id: cid, tag: t }); fireTrigger('tag_added', cid, { tag: t }); }
   res.listId = lid;
@@ -379,6 +430,8 @@ function listName(raw, exceptId = 0) {
   if (same) { const e = new Error(`You already have a list called “${name}”.`); e.status = 409; throw e; }
   return name;
 }
+route('GET', '/api/lists/:id/insights', ({ params, query }) => { need(get('SELECT id FROM lists WHERE id=?', params.id), 'That list no longer exists.'); return listInsights(Number(params.id), Number(query.days) || 90); });
+route('GET', '/api/import/modes', () => IMPORT_MODES);
 route('POST', '/api/lists', ({ body }) => ({ id: Number(run('INSERT INTO lists(name,created_at) VALUES(?,?)', listName(body.name), now()).lastInsertRowid) }));
 route('PUT', '/api/lists/:id', ({ params, body }) => {
   const cur = need(get('SELECT * FROM lists WHERE id=?', params.id), 'That list no longer exists.');
@@ -447,7 +500,7 @@ route('POST', '/api/contacts', ({ body }) => {
   const phone = cleanPhone(body.phone);
   const id = Number(run('INSERT INTO contacts(email,first_name,last_name,fields,tags,phone,created_at) VALUES(?,?,?,?,?,?,?)',
     email, body.first_name || '', body.last_name || '', JSON.stringify(body.fields || {}), body.tags || '', phone, now()).lastInsertRowid);
-  for (const l of body.list_ids || []) run('INSERT OR IGNORE INTO list_members VALUES(?,?)', l, id);
+  for (const l of body.list_ids || []) run('INSERT OR IGNORE INTO list_members(list_id,contact_id) VALUES(?,?)', l, id);
   for (const l of body.list_ids || []) enrollInAutomations(l, [id]);
   for (const t of tagList(body.tags)) { emit('tag_added', { contact_id: id, tag: t }); fireTrigger('tag_added', id, { tag: t }); }
   emit('subscribed', { contact_id: id, email, source: 'manual' });
@@ -464,7 +517,7 @@ route('PUT', '/api/contacts/:id', ({ params, body }) => {
   if (body.list_ids) {
     const before = new Set(all('SELECT list_id FROM list_members WHERE contact_id=?', params.id).map((r) => r.list_id));
     run('DELETE FROM list_members WHERE contact_id=?', params.id);
-    for (const l of body.list_ids) { run('INSERT OR IGNORE INTO list_members VALUES(?,?)', l, params.id); if (!before.has(l)) enrollInAutomations(l, [Number(params.id)]); }
+    for (const l of body.list_ids) { run('INSERT OR IGNORE INTO list_members(list_id,contact_id) VALUES(?,?)', l, params.id); if (!before.has(l)) enrollInAutomations(l, [Number(params.id)]); }
   }
   return { ok: true };
 });
@@ -547,7 +600,7 @@ route('POST', '/api/contacts/bulk', ({ body }) => {
     case 'addList': case 'moveList': {
       if (!listId && body.newListName) { listId = Number(run('INSERT INTO lists(name,created_at) VALUES(?,?)', listName(body.newListName), now()).lastInsertRowid); out.created = true; }
       need(listId && get('SELECT 1 x FROM lists WHERE id=?', listId), 'Choose a list, or type a name for a new one.');
-      tx(() => { for (const i of ids) run('INSERT OR IGNORE INTO list_members VALUES(?,?)', listId, i); if (body.action === 'moveList' && Number(body.fromList)) each((c, ph) => run(`DELETE FROM list_members WHERE list_id=? AND contact_id IN (${ph})`, Number(body.fromList), ...c)); });
+      tx(() => { for (const i of ids) run('INSERT OR IGNORE INTO list_members(list_id,contact_id) VALUES(?,?)', listId, i); if (body.action === 'moveList' && Number(body.fromList)) each((c, ph) => run(`DELETE FROM list_members WHERE list_id=? AND contact_id IN (${ph})`, Number(body.fromList), ...c)); });
       enrollInAutomations(listId, ids); out.listId = listId; break;
     }
     case 'removeList': need(listId, 'Choose a list.'); tx(() => each((c, ph) => run(`DELETE FROM list_members WHERE list_id=? AND contact_id IN (${ph})`, listId, ...c))); break;
@@ -1345,7 +1398,7 @@ route('POST', '/api/workspaces/sample', () => {
     const people = [['Ada', 'Okafor'], ['Tunde', 'Bello'], ['Ngozi', 'Eze'], ['Musa', 'Danjuma'], ['Chioma', 'Nwosu'], ['Femi', 'Adeyemi'], ['Zainab', 'Yusuf'], ['Emeka', 'Obi'], ['Bisi', 'Ajayi'], ['Kemi', 'Balogun'], ['Ife', 'Olawale'], ['Sade', 'Ibrahim']];
     people.forEach(([f, l], i) => {
       const cid = Number(run('INSERT INTO contacts(email,first_name,last_name,fields,tags,created_at) VALUES(?,?,?,?,?,?)', `${f}.${l}@example.com`.toLowerCase(), f, l, '{}', i % 3 ? 'practice' : 'practice,vip', now()).lastInsertRowid);
-      run('INSERT OR IGNORE INTO list_members VALUES(?,?)', list, cid);
+      run('INSERT OR IGNORE INTO list_members(list_id,contact_id) VALUES(?,?)', list, cid);
     });
     const html = '<h1 style="margin:0 0 10px;font-size:24px;">Fresh bread, every morning</h1><p>Hi {{first_name|there}}, this is a practice email from Sunrise Bakery. Nothing here is real, so click anything you like.</p><p><a href="https://example.com/menu">See this week\'s menu</a></p>';
     run('INSERT INTO campaigns(name,account_id,subject,preheader,mode,html,text,audience,created_at) VALUES(?,?,?,?,?,?,?,?,?)', 'Practice: weekly newsletter', acc, 'Fresh bread, every morning', 'A practice email: nothing is really sent', 'html', html,

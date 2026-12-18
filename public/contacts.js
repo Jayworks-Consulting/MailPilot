@@ -162,6 +162,27 @@ export function initContacts(h) {
         m.close(); toast(`Merged into “${r.into}”. ${num(r.moved)} ${r.moved === 1 ? 'contact was' : 'contacts were'} added.`); st.list = ''; clearSel(); await load();
       });
     };
+    const insights = guard(async (id, days = 90) => {
+      const d = await api('/lists/' + id + '/insights?days=' + days), p = (x) => (x == null ? '–' : (x * 100).toFixed(1) + '%');
+      const top = Math.max(1, ...d.series.map((r) => Math.max(r.joined, r.left))), W = 560, H = 110, bw = W / d.series.length;
+      const bars = d.series.map((r, i) => `<g><title>${esc(r.day)}: ${r.joined} joined, ${r.left} left</title><rect x="${(i * bw).toFixed(1)}" y="${(H / 2 - (r.joined / top) * (H / 2 - 4)).toFixed(1)}" width="${Math.max(1, bw - 1).toFixed(1)}" height="${((r.joined / top) * (H / 2 - 4)).toFixed(1)}" fill="#22a06b"/><rect x="${(i * bw).toFixed(1)}" y="${H / 2}" width="${Math.max(1, bw - 1).toFixed(1)}" height="${((r.left / top) * (H / 2 - 4)).toFixed(1)}" fill="#e5484d"/></g>`).join('');
+      const e = d.engagement, tot = Math.max(1, e.active30 + e.active90 + e.quiet + e.neverSent), seg = (n, c, l) => n ? `<div title="${l}: ${num(n)}" style="width:${(n / tot * 100).toFixed(1)}%;background:${c}"></div>` : '';
+      const tbl = (rows, a, b) => rows.length ? `<table style="width:100%;font-size:13px">${rows.map((r) => `<tr><td>${esc(r[a])}</td><td style="text-align:right">${num(r[b])}</td></tr>`).join('')}</table>` : '<p class="hint">Nothing yet.</p>';
+      const m = modal(`<h2>📊 ${esc(d.name)}</h2>
+        <div class="row" style="gap:18px;flex-wrap:wrap;margin:6px 0 12px"><div><b style="font-size:24px">${num(d.subscribed)}</b><div class="hint">can be emailed</div></div><div><b style="font-size:24px">${num(d.total)}</b><div class="hint">on the list</div></div><div><b style="font-size:24px">${num(d.unsubscribed + d.optouts)}</b><div class="hint">unsubscribed</div></div><div><b style="font-size:24px">${num(d.bounced)}</b><div class="hint">bounced</div></div></div>
+        <div class="row" style="justify-content:space-between"><b>Last ${d.days} days: ${d.net >= 0 ? '+' : ''}${num(d.net)} people</b><select id="li-days" data-nodraft style="width:auto">${[30, 90, 180, 365].map((n) => `<option value="${n}" ${n === d.days ? 'selected' : ''}>${n} days</option>`).join('')}</select></div>
+        <p class="hint" style="margin:2px 0 6px"><span style="color:#22a06b">■</span> ${num(d.joined)} joined &nbsp; <span style="color:#e5484d">■</span> ${num(d.left)} left (unsubscribed or complained)</p>
+        <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;background:var(--panel2,transparent);border-radius:8px" role="img" aria-label="People joining and leaving by day">${bars}<line x1="0" x2="${W}" y1="${H / 2}" y2="${H / 2}" stroke="#8884"/></svg>
+        <h3 style="margin:16px 0 6px">How engaged are the ${num(d.subscribed)} people you can email?</h3>
+        <div style="display:flex;height:14px;border-radius:7px;overflow:hidden;background:#8883">${seg(e.active30, '#22a06b', 'Opened or clicked in the last 30 days')}${seg(e.active90, '#8bc34a', 'Opened or clicked 30 to 90 days ago')}${seg(e.quiet, '#f0b429', 'Received emails but nothing in 90 days')}${seg(e.neverSent, '#8a93a6', 'Never emailed yet')}</div>
+        <p class="hint" style="margin:6px 0 0">🟢 ${num(e.active30)} active this month · 🟩 ${num(e.active90)} active in the last 3 months · 🟨 ${num(e.quiet)} gone quiet · ⬜ ${num(e.neverSent)} not emailed yet</p>
+        <div class="two" style="margin-top:14px"><div><h3 style="margin:0 0 6px">Where they came from</h3>${tbl(d.sources, 'source', 'people')}</div><div><h3 style="margin:0 0 6px">Biggest email providers</h3>${tbl(d.domains, 'domain', 'people')}</div></div>
+        <h3 style="margin:14px 0 6px">Recent campaigns to this list</h3>
+        ${d.campaigns.length ? `<table style="width:100%;font-size:13px"><tr class="hint"><td>Campaign</td><td style="text-align:right">Sent</td><td style="text-align:right">Opened</td><td style="text-align:right">Clicked</td><td style="text-align:right">Unsubscribed</td></tr>${d.campaigns.map((c) => `<tr><td><a href="#/campaign/${c.id}/analysis">${esc(c.name)}</a></td><td style="text-align:right">${num(c.sent)}</td><td style="text-align:right">${p(c.openRate)}</td><td style="text-align:right">${p(c.clickRate)}</td><td style="text-align:right">${p(c.unsubRate)}</td></tr>`).join('')}<tr><td><b>Average</b></td><td></td><td style="text-align:right"><b>${p(d.averages.openRate)}</b></td><td style="text-align:right"><b>${p(d.averages.clickRate)}</b></td><td style="text-align:right"><b>${p(d.averages.unsubRate)}</b></td></tr></table>` : '<p class="hint">No campaign has been sent to this list yet.</p>'}
+        <div class="row" style="margin-top:14px"><button id="li-x">Close</button></div>`);
+      $('#li-x', m.el).onclick = m.close;
+      $('#li-days', m.el).onchange = (ev) => { m.close(); insights(id, +ev.target.value); };
+    });
     const deleteList = guard(async (id) => {
       const l = cache.lists.find((x) => x.id == id);
       if (!confirm(`Delete the list “${l.name}”?\n\nThe ${num(l.total)} ${l.total === 1 ? 'contact stays' : 'contacts stay'} in your contacts. They just won’t be in this list any more. Campaigns or automations using this list will need another list.`)) return;
@@ -224,7 +245,7 @@ export function initContacts(h) {
       const more = t.closest('[data-more]');
       if (more) {
         e.stopPropagation(); const id = more.dataset.more, l = cache.lists.find((x) => x.id == id);
-        return menu(more, [['✏ Rename', () => rename(id)], ['🔀 Merge into another list…', () => mergeList(id)], ['⬇ Export this list (CSV)', () => { location.href = exportQs({ list: id }); }], [`🗑 Delete list${l ? '' : ''}`, () => deleteList(id), true]]);
+        return menu(more, [['📊 List insights', () => insights(id)], ['✏ Rename', () => rename(id)], ['🔀 Merge into another list…', () => mergeList(id)], ['⬇ Export this list (CSV)', () => { location.href = exportQs({ list: id }); }], [`🗑 Delete list${l ? '' : ''}`, () => deleteList(id), true]]);
       }
       const tag = t.closest('[data-tag]'); if (tag) { const v = tag.dataset.tag; st.tag = st.tag.toLowerCase() === v.toLowerCase() ? '' : v; st.page = 1; clearSel(); return show(); }
       const seg = t.closest('[data-seg]'); if (seg) return segmentModal(cache.segments.find((g) => g.id == seg.dataset.seg));
