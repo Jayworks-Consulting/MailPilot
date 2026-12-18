@@ -15,7 +15,7 @@ import { healthReport, delivSettings, saveDelivSettings, rememberDomain, remembe
 import { discover } from './lib/autoconfig.js';
 import { checkImages, fixImages } from './lib/imagecare.js';
 import { popList, popGet, popTest } from './lib/pop3.js';
-import { segmentContacts } from './lib/segments.js';
+import { segmentContacts, validateRules } from './lib/segments.js';
 import { spamScore } from './lib/spam.js';
 import { buildReport, rangeFromQuery } from './lib/report.js';
 import { buildAnalytics } from './lib/analytics.js';
@@ -1186,8 +1186,9 @@ route('GET', '/api/suppressions/export', () => ({ __raw: ['email,reason,date', .
 
 // ---------- segments ----------
 route('GET', '/api/segments', () => all('SELECT * FROM segments ORDER BY name').map((s) => ({ ...s, rules: safeJson(s.rules, []), count: segmentContacts(s).length })));
-route('POST', '/api/segments', ({ body }) => ({ id: Number(run('INSERT INTO segments(name,match,rules,created_at) VALUES(?,?,?,?)', need(body.name?.trim(), 'Give the segment a name.'), body.match === 'any' ? 'any' : 'all', JSON.stringify(body.rules || []), now()).lastInsertRowid) }));
-route('PUT', '/api/segments/:id', ({ params, body }) => { run('UPDATE segments SET name=?, match=?, rules=? WHERE id=?', need(body.name?.trim(), 'Give the segment a name.'), body.match === 'any' ? 'any' : 'all', JSON.stringify(body.rules || []), params.id); return { ok: true }; });
+const checkedRules = (r) => { try { validateRules(r || []); } catch (e) { e.status = 400; throw e; } return r || []; };
+route('POST', '/api/segments', ({ body }) => ({ id: Number(run('INSERT INTO segments(name,match,rules,created_at) VALUES(?,?,?,?)', need(body.name?.trim(), 'Give the segment a name.'), body.match === 'any' ? 'any' : 'all', JSON.stringify(checkedRules(body.rules)), now()).lastInsertRowid) }));
+route('PUT', '/api/segments/:id', ({ params, body }) => { run('UPDATE segments SET name=?, match=?, rules=? WHERE id=?', need(body.name?.trim(), 'Give the segment a name.'), body.match === 'any' ? 'any' : 'all', JSON.stringify(checkedRules(body.rules)), params.id); return { ok: true }; });
 route('DELETE', '/api/segments/:id', ({ params }) => { run('DELETE FROM segments WHERE id=?', params.id); return { ok: true }; });
 route('POST', '/api/segments/preview', ({ body }) => {
   try {
@@ -1715,6 +1716,7 @@ sel.onchange = load; document.getElementById('rp-print').onclick = () => print()
 // ---------- provider webhooks (bounces / complaints from SendGrid, Mailgun, Amazon SES) ----------
 const webhookSecret = () => { let s = getSetting('webhook_secret'); if (!s) { s = newToken(); setSetting('webhook_secret', s); } return s; };
 route('GET', '/api/transactional', () => recentTransactional());
+route('GET', '/api/mcp', () => ({ script: path.join(path.dirname(fileURLToPath(import.meta.url)), 'mcp', 'mailpilot-mcp.mjs'), url: baseUrl() }));
 route('GET', '/api/webhooks', () => ({ base: baseUrl(), secret: webhookSecret() }));
 
 function unsubscribeEmail(email, reason) {

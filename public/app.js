@@ -937,43 +937,74 @@ const RULES = {
   tag: ['Has tag…', 'text'], no_tag: ['Does not have tag…', 'text'], in_list: ['Is in list…', 'list'], not_in_list: ['Is NOT in list…', 'list'],
   survey_answered: ['Answered survey…', 'survey'], survey_not_answered: ['Did NOT answer survey…', 'survey'], survey_min: ['Gave a score of at least… in survey', 'survey_n'], survey_max: ['Gave a score of … or lower in survey', 'survey_n'],
   signup_source: ['Signed up through… (a tagged link or QR code)', 'text'],
+  email_domain: ['Email address is at the domain… (e.g. acme.com)', 'text'], country: ['Last opened from the country…', 'text'], city: ['Last opened from the city…', 'text'],
+  received_min: ['Has been sent at least N emails', 'count'], received_max: ['Has been sent at most N emails', 'count'],
+  added_before: ['Was added before the date…', 'date'], added_after: ['Was added on or after the date…', 'date'],
+  consent_form: ['Signed up through the form…', 'form'], soft_bounced: ['Had a soft bounce in the last N days', 'days'],
   field: ['A field…', 'field'], added_days: ['Was added in the last N days', 'days'], never_emailed: ['Has never been emailed', 'none'], score_min: ['Engagement score is at least N (0 to 40)', 'n'],
 };
+const FIELD_OPS = [['equals', 'equals'], ['not_equals', 'does not equal'], ['contains', 'contains'], ['not_contains', 'does not contain'], ['starts_with', 'starts with'], ['ends_with', 'ends with'], ['one_of', 'is one of (a, b, c)'],
+  ['is_empty', 'is empty'], ['not_empty', 'is filled in'], ['gt', 'is more than'], ['gte', 'is at least'], ['lt', 'is less than'], ['lte', 'is at most'], ['before', 'is a date before (YYYY-MM-DD)'], ['after', 'is a date on or after (YYYY-MM-DD)']];
+// Segment editor: rules can be inverted (NOT) and grouped, each group with its own ALL / ANY, up to 4 levels deep.
 async function segmentModal(seg) {
-  const campaigns = (await api('/campaigns')).filter((c) => c.stats.sent > 0), surveys = await api('/surveys').catch(() => []);
-  const g = seg ? { ...seg, rules: seg.rules.map((r) => ({ ...r })) } : { name: '', match: 'all', rules: [{ type: 'opened_days', days: 30 }] };
+  const campaigns = (await api('/campaigns')).filter((c) => c.stats.sent > 0), surveys = await api('/surveys').catch(() => []), forms = await api('/forms').catch(() => []);
+  const g = seg ? JSON.parse(JSON.stringify(seg)) : { name: '', match: 'all', rules: [{ type: 'opened_days', days: 30 }] };
   const m = modal('', { wide: false });
-  const ruleRow = (r, i) => {
-    const kind = RULES[r.type][1];
-    const input = { n: `<input type="number" min="1" max="50" data-k="n" value="${r.n ?? 3}" style="width:80px">`, days: `<input type="number" min="1" data-k="days" value="${r.days ?? 30}" style="width:90px"> days`, text: `<input data-k="value" value="${esc(r.value)}" placeholder="text">`,
-      campaign: `<select data-k="id">${campaigns.map((c) => `<option value="${c.id}" ${c.id == r.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('') || '<option value="">(no sent campaigns yet)</option>'}</select>`,
-      survey: `<select data-k="id">${surveys.map((x) => `<option value="${x.id}" ${x.id == r.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('') || '<option value="">(no surveys yet)</option>'}</select>`,
-      survey_n: `<select data-k="id">${surveys.map((x) => `<option value="${x.id}" ${x.id == r.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('') || '<option value="">(no surveys yet)</option>'}</select> score <input type="number" min="0" max="10" data-k="n" value="${r.n ?? 9}" style="width:70px">`,
-      list: `<select data-k="id">${cache.lists.map((l) => `<option value="${l.id}" ${l.id == r.id ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select>`,
-      field: `<input data-k="key" value="${esc(r.key)}" placeholder="field e.g. plan" style="width:130px"> <select data-k="op">${[['equals', 'equals'], ['not_equals', 'does not equal'], ['contains', 'contains'], ['not_empty', 'is filled in']].map(([v, l]) => `<option value="${v}" ${v === (r.op || 'equals') ? 'selected' : ''}>${l}</option>`).join('')}</select> <input data-k="value" value="${esc(r.value)}" placeholder="value" style="width:130px">`, none: '' }[kind];
-    return `<div class="row" data-i="${i}" style="margin-bottom:8px"><select data-k="type" style="max-width:300px">${Object.entries(RULES).map(([k, v]) => `<option value="${k}" ${k === r.type ? 'selected' : ''}>${v[0]}</option>`).join('')}</select>${input}<button class="small ghost danger" data-x="${i}">✕</button></div>`;
+  const MAXD = 4, opt = (rows, sel, label) => rows.map((x) => `<option value="${x.id}" ${x.id == sel ? 'selected' : ''}>${esc(label(x))}</option>`).join('');
+  const defaults = (type) => { const k = RULES[type][1]; return k === 'campaign' ? { id: campaigns[0]?.id } : k === 'list' ? { id: cache.lists[0]?.id } : k === 'survey' ? { id: surveys[0]?.id } : k === 'form' ? { id: forms[0]?.id } : k === 'survey_n' ? { id: surveys[0]?.id, n: type === 'survey_min' ? 9 : 6 } : k === 'count' ? { n: 1 } : {}; };
+  const kidsAt = (path) => { if (path === '') return g.rules; const ix = path.split('.').map(Number); let list = g.rules; for (let k = 0; k < ix.length - 1; k++) list = list[ix[k]].rules; return list[ix[ix.length - 1]].rules; };
+  const itemAt = (path) => { const ix = path.split('.').map(Number); let list = g.rules; for (let k = 0; k < ix.length - 1; k++) list = list[ix[k]].rules; return { list, i: ix[ix.length - 1] }; };
+  const notBox = (r) => `<label class="hint" title="Turn this rule upside down" style="white-space:nowrap"><input type="checkbox" data-k="not" ${r.not ? 'checked' : ''}> NOT</label>`;
+  const ruleHtml = (r, path) => {
+    const kind = RULES[r.type]?.[1] || 'none';
+    const input = { n: `<input type="number" min="1" max="50" data-k="n" value="${r.n ?? 3}" style="width:80px">`, days: `<input type="number" min="1" data-k="days" value="${r.days ?? 30}" style="width:90px"> days`, count: `<input type="number" min="0" data-k="n" value="${r.n ?? 1}" style="width:90px">`,
+      text: `<input data-k="value" value="${esc(r.value)}" placeholder="text" style="width:170px">`, date: `<input type="date" data-k="value" value="${esc(r.value)}">`,
+      campaign: `<select data-k="id" style="width:auto">${opt(campaigns, r.id, (c) => c.name) || '<option value="">(no sent campaigns yet)</option>'}</select>`,
+      survey: `<select data-k="id" style="width:auto">${opt(surveys, r.id, (x) => x.name) || '<option value="">(no surveys yet)</option>'}</select>`,
+      form: `<select data-k="id" style="width:auto">${opt(forms, r.id, (x) => x.name) || '<option value="">(no forms yet)</option>'}</select>`,
+      survey_n: `<select data-k="id">${opt(surveys, r.id, (x) => x.name) || '<option value="">(no surveys yet)</option>'}</select> score <input type="number" min="0" max="10" data-k="n" value="${r.n ?? 9}" style="width:70px">`,
+      list: `<select data-k="id" style="width:auto">${opt(cache.lists, r.id, (l) => l.name)}</select>`,
+      field: `<input data-k="key" value="${esc(r.key)}" placeholder="field e.g. plan" style="width:120px"> <select data-k="op" style="width:auto">${FIELD_OPS.map(([v, l]) => `<option value="${v}" ${v === (r.op || 'equals') ? 'selected' : ''}>${l}</option>`).join('')}</select> ${['is_empty', 'not_empty'].includes(r.op) ? '' : `<input data-k="value" value="${esc(r.value)}" placeholder="value" style="width:130px">`}`, none: '' }[kind];
+    return `<div class="row" data-p="${path}" style="margin-bottom:8px;flex-wrap:wrap">${notBox(r)}<select data-k="type" style="width:auto;max-width:280px">${Object.entries(RULES).map(([k, v]) => `<option value="${k}" ${k === r.type ? 'selected' : ''}>${v[0]}</option>`).join('')}</select>${input}<button class="small ghost danger" data-x="${path}" title="Remove this rule">✕</button></div>`;
   };
+  const groupHtml = (r, path, depth) => `<div class="card" data-p="${path}" style="margin:0 0 8px;padding:10px 12px;border-left:3px solid var(--accent,#4f7cff)">
+      <div class="row" style="margin-bottom:6px;flex-wrap:wrap">${notBox(r)}<b>Group:</b><select data-k="match" style="width:auto"><option value="all" ${r.match !== 'any' ? 'selected' : ''}>ALL of these are true</option><option value="any" ${r.match === 'any' ? 'selected' : ''}>ANY of these is true</option></select><button class="small ghost danger" data-x="${path}" title="Remove this group and its rules">✕</button></div>
+      <div>${(r.rules || []).map((k, j) => rowHtml(k, path + '.' + j, depth + 1)).join('') || '<div class="hint" style="margin:0 0 6px">Empty: it does not change who is included.</div>'}</div>
+      <button class="small" data-add="${path}">＋ Rule</button> ${depth < MAXD ? `<button class="small" data-addg="${path}">＋ Group</button>` : ''}</div>`;
+  const rowHtml = (r, path, depth) => (r.type === 'group' ? groupHtml(r, path, depth) : ruleHtml(r, path));
   const draw = () => {
     m.el.innerHTML = `<h2>${seg ? 'Edit' : 'New'} segment</h2><div class="field"><label>Name</label><input id="sg-name" value="${esc(g.name)}" placeholder="e.g. Engaged this month"></div>
       <div class="field"><label>Include a contact when</label><select id="sg-match" style="width:auto"><option value="all" ${g.match === 'all' ? 'selected' : ''}>ALL of these are true</option><option value="any" ${g.match === 'any' ? 'selected' : ''}>ANY of these is true</option></select></div>
-      <div id="sg-rules">${g.rules.map(ruleRow).join('')}</div><button class="small" id="sg-add">＋ Add rule</button>
+      <div id="sg-rules">${g.rules.map((r, i) => rowHtml(r, String(i), 1)).join('')}</div><button class="small" data-add="">＋ Add rule</button> <button class="small" data-addg="">＋ Add group</button>
+      <p class="hint" style="margin-top:8px">Use a <b>group</b> to mix ALL and ANY, for example “in Lagos AND (clicked in the last 30 days OR has the tag vip)”. Tick <b>NOT</b> to turn a rule or group upside down.</p>
       <div class="card" style="margin-top:14px" id="sg-count">…</div>
       <div class="row"><button class="primary" id="sg-save">Save segment</button>${seg ? '<button class="danger" id="sg-del">Delete</button>' : ''}<button id="sg-x">Cancel</button></div>`;
     $('#sg-x', m.el).onclick = m.close;
     $('#sg-name', m.el).oninput = (e) => g.name = e.target.value;
     $('#sg-match', m.el).onchange = (e) => { g.match = e.target.value; count(); };
-    $('#sg-add', m.el).onclick = () => { g.rules.push({ type: 'opened_days', days: 30 }); draw(); };
-    $('#sg-rules', m.el).onchange = (e) => {
-      const row = e.target.closest('[data-i]'); const r = g.rules[+row.dataset.i]; const k = e.target.dataset.k; if (!k) return;
-      if (k === 'type') { g.rules[+row.dataset.i] = { type: e.target.value, ...(RULES[e.target.value][1] === 'campaign' ? { id: campaigns[0]?.id } : RULES[e.target.value][1] === 'list' ? { id: cache.lists[0]?.id } : RULES[e.target.value][1] === 'survey' ? { id: surveys[0]?.id } : RULES[e.target.value][1] === 'survey_n' ? { id: surveys[0]?.id, n: e.target.value === 'survey_min' ? 9 : 6 } : {}) }; draw(); return; }
-      r[k] = e.target.type === 'number' || k === 'id' ? Number(e.target.value) : e.target.value; count();
-    };
-    $('#sg-rules', m.el).oninput = debounce((e) => { const row = e.target.closest('[data-i]'); const k = e.target.dataset.k; if (row && k && k !== 'type') { g.rules[+row.dataset.i][k] = e.target.type === 'number' ? Number(e.target.value) : e.target.value; count(); } }, 300);
-    $('#sg-rules', m.el).onclick = (e) => { const i = e.target.dataset.x; if (i !== undefined) { g.rules.splice(+i, 1); draw(); } };
     $('#sg-save', m.el).onclick = guard(async () => { const body = { name: g.name, match: g.match, rules: g.rules }; if (seg) await api('/segments/' + seg.id, 'PUT', body); else await api('/segments', 'POST', body); m.close(); route(); });
     $('#sg-del', m.el)?.addEventListener('click', guard(async () => { if (confirm('Delete this segment?')) { await api('/segments/' + seg.id, 'DELETE'); m.close(); route(); } }));
     count();
   };
+  // one set of handlers for the whole tree: the nearest [data-p] is the rule or group the control belongs to
+  m.el.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-add],[data-addg],[data-x]'); if (!b) return;
+    if (b.dataset.add !== undefined) kidsAt(b.dataset.add).push({ type: 'opened_days', days: 30 });
+    else if (b.dataset.addg !== undefined) kidsAt(b.dataset.addg).push({ type: 'group', match: 'all', rules: [{ type: 'opened_days', days: 30 }] });
+    else { const { list, i } = itemAt(b.dataset.x); list.splice(i, 1); }
+    draw();
+  });
+  const edit = (e, live) => {
+    const row = e.target.closest('[data-p]'), k = e.target.dataset.k; if (!row || !k) return;
+    const { list, i } = itemAt(row.dataset.p), r = list[i];
+    if (k === 'type') { list[i] = { type: e.target.value, ...(r.not ? { not: true } : {}), ...defaults(e.target.value) }; return draw(); }
+    r[k] = k === 'not' ? e.target.checked : (e.target.type === 'number' || k === 'id') ? Number(e.target.value) : e.target.value;
+    if (k === 'not' && !r.not) delete r.not;
+    if (!live && (k === 'op' || k === 'match')) return draw();
+    count();
+  };
+  m.el.addEventListener('change', (e) => { if (e.target.closest('#sg-rules')) edit(e, false); });
+  m.el.addEventListener('input', debounce((e) => { if (e.target.closest('#sg-rules') && e.target.matches('input:not([type=checkbox]):not([type=date])')) edit(e, true); }, 300));
   const count = debounce(async () => { try { const r = await api('/segments/preview', 'POST', { match: g.match, rules: g.rules }); const el = $('#sg-count', m.el); if (el) el.innerHTML = `<b>${r.count}</b> subscribed contact(s) match right now${r.sample.length ? `<div class="hint">e.g. ${r.sample.map(esc).join(', ')}</div>` : ''}`; } catch (e) { const el = $('#sg-count', m.el); if (el) el.textContent = e.message; } }, 150);
   draw();
 }
@@ -1485,6 +1516,9 @@ views.settings = async (op, id) => {
   -d '{"to":"ada@example.com","template":"Order receipt","data":{"order_number":"1042","total":"£59.00","receipt_url":"https://shop.example/r/1042"}}'</pre>
         <p class="hint">Make the email on the <b>Templates</b> page and put <code>{{order_number}}</code>, <code>{{total}}</code>… where your values go. Instead of a template you can send <code>subject</code> with <code>html</code> or <code>text</code>. Optional: <code>account</code> (name or number), <code>reply_to</code>, and <code>idempotency_key</code> so a retry never sends twice. Values are made safe for HTML; names ending in <code>_url</code> must be full web addresses.</p>
         <div id="tx-log" class="hint">Loading recent sends…</div>
+        <h3 style="font-size:15px;margin:18px 0 6px">Use with Claude and other AI assistants <span class="hint">— MCP</span></h3>
+        <p class="hint" style="margin-top:-2px">Lets an assistant look up contacts, add or tag them, read campaign results, count how many people a set of rules reaches and send a single email, using one of the keys above. It sees only this client and <b>cannot send a campaign to a list</b>. Add this to the assistant's MCP settings (for Claude Desktop: <i>claude_desktop_config.json</i>), replacing <code>YOUR_KEY</code>:</p>
+        <pre class="code" id="mcp-conf" style="user-select:all">Loading…</pre><div class="row"><button class="small" id="mcp-copy">Copy</button></div>
         <h3 style="font-size:15px;margin:18px 0 6px">Webhooks <span class="hint">— MailPilot tells your tool when something happens</span></h3>
         ${hk.hooks.length ? `<table><tr><th>Name</th><th>Sends to</th><th>When</th><th>Last delivery</th><th></th></tr>${hk.hooks.map((h) => `<tr><td><b>${esc(h.name || 'Webhook')}</b>${h.active ? '' : ' <span class="badge draft">paused</span>'}</td><td><code style="word-break:break-all">${esc(h.url)}</code></td><td class="hint">${h.events.map((e) => esc(NAMES[e] || e)).join(', ')}</td><td class="hint">${h.last_status ? (/^OK/.test(h.last_status) ? '✅ ' : '⚠️ ') + esc(h.last_status) + (h.last_at ? '<br>' + dt(h.last_at) : '') : 'nothing yet'}</td><td><button class="small" data-htest="${h.id}">Test</button> <button class="small" data-hpause="${h.id}">${h.active ? 'Pause' : 'Resume'}</button> <button class="small ghost" data-hsec="${h.id}">Secret</button> <button class="small danger" data-hdel="${h.id}">Delete</button></td></tr>`).join('')}</table>` : '<p class="hint">No webhooks yet.</p>'}
         <div class="field" style="margin-top:10px"><label>Add a webhook</label><div class="row"><input id="h-name" placeholder="Name (optional)" style="max-width:200px"><input id="h-url" placeholder="https://hooks.example.com/…" style="flex:1;min-width:240px"></div>
@@ -1492,6 +1526,7 @@ views.settings = async (op, id) => {
           <div class="hint">Opens and clicks can be very frequent, so they are off unless you pick them. Every delivery is signed so your tool can check it came from MailPilot.</div><div class="row" style="margin-top:8px"><button class="primary" id="h-add">Add webhook</button></div></div>
         <details><summary class="hint">Checking the signature</summary><div class="hint" style="margin-top:6px">Each request has the header <code>X-MailPilot-Signature: sha256=…</code>, an HMAC-SHA256 of the raw request body using the webhook’s secret. <code>X-MailPilot-Delivery</code> is the same on retries, so you can ignore repeats. If your tool does not answer with a 2xx code, MailPilot tries again up to three more times.</div></details>`;
       $$('[data-kdel]', el).forEach((b) => b.onclick = guard(async () => { if (confirm('Revoke this key? Anything using it will stop working immediately.')) { await api('/keys/' + b.dataset.kdel, 'DELETE'); draw(await api('/keys'), hk); } }));
+      api('/mcp').then((c) => { const box = $('#mcp-conf', el); if (!box) return; const conf = JSON.stringify({ mcpServers: { mailpilot: { command: 'node', args: [c.script], env: { MAILPILOT_URL: c.url, MAILPILOT_API_KEY: 'YOUR_KEY' } } } }, null, 2); box.textContent = conf; $('#mcp-copy', el).onclick = async () => { try { await navigator.clipboard.writeText(conf); toast('Copied'); } catch { toast('Select the text and press Ctrl+C.', true); } }; }).catch(() => {});
       api('/transactional').then((t) => { const b = $('#tx-log', el); if (!b) return; b.innerHTML = t.rows.length ? `<b>Last 24 hours:</b> ${t.last24h.n || 0} sent${t.last24h.failed ? `, <span style="color:var(--err)">${t.last24h.failed} failed</span>` : ''}<table style="margin-top:6px"><tr><th>When</th><th>To</th><th>Subject</th><th>Result</th></tr>${t.rows.slice(0, 10).map((r) => `<tr><td>${dt(r.created_at)}</td><td>${esc(r.to_email)}</td><td>${esc(r.subject)}</td><td>${r.status === 'sent' ? '<span class="badge ok">sent</span>' : `<span class="badge failed" title="${esc(r.error || '')}">${esc(r.status)}</span>`}</td></tr>`).join('')}</table>` : 'Nothing has been sent through <code>/api/v1/send</code> yet.'; }).catch(() => {});
       $('#k-new', el).onclick = guard(async () => {
         const r = await api('/keys', 'POST', { name: $('#k-name', el).value });
