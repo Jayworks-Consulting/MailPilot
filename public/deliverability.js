@@ -3,7 +3,7 @@
 
 export function initDeliverability(h) {
   const { $, $$, esc, toast, guard, api, modal, main, store, views, nav, cache, dt, route, ws, debounce, go } = h;
-  const TABS = [['overview', '🩺 Overview'], ['auth', '🔐 Authentication'], ['reputation', '📈 Reputation'], ['list', '👥 List health'], ['sending', '🚦 Sending'], ['content', '✍️ Content check'], ['blocklists', '🛑 Blocklists'], ['suppressed', '🚫 Suppression list'], ['settings', '⚙️ Safety settings']];
+  const TABS = [['overview', '🩺 Overview'], ['auth', '🔐 Authentication'], ['reputation', '📈 Reputation'], ['list', '👥 List health'], ['sending', '🚦 Sending'], ['content', '✍️ Content check'], ['providers', '📬 Inbox providers'], ['rules', '📜 Gmail & Yahoo rules'], ['blocklists', '🛑 Blocklists'], ['suppressed', '🚫 Suppression list'], ['settings', '⚙️ Safety settings']];
   const COLOR = { excellent: '#16a34a', good: '#65a30d', work: '#d97706', risk: '#dc2626', none: '#94a3b8' };
   const ICON = { ok: '✅', warn: '⚠️', fail: '❌' };
   const pct = (x, d = 1) => (x === null || x === undefined ? '—' : (x * 100).toFixed(d).replace(/\.0+$/, '') + '%');
@@ -100,6 +100,12 @@ export function initDeliverability(h) {
         pane.innerHTML = `<p class="hint" style="margin-top:0">See how spam filters may see an email before you send it. Pick a campaign, or paste your own text.</p>
           <div class="card"><div class="row"><select id="ct-c" style="width:auto;max-width:340px"><option value="">Paste my own…</option>${camps.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select><button class="primary" id="ct-go">Check it</button></div>
           <div id="ct-own" style="margin-top:10px"><div class="field"><label>Subject</label><input id="ct-s" placeholder="Your subject line"></div><div class="field"><label>Email text or HTML</label><textarea id="ct-b" rows="6" placeholder="Paste the email here"></textarea></div></div><div id="ct-res" style="margin-top:12px"></div></div>`;
+        pane.insertAdjacentHTML('beforeend', '<div class="card" style="margin-top:12px"><h3 style="margin-top:0">🔗 Test every link</h3><p class="hint" style="margin-top:0">Opens each link in the email to see if it works, and spots shortened links, plain http and links whose words say one website but go to another. Uses the campaign picked above, or the text you pasted.</p><button id="lt-go">Test the links</button><div id="lt-res" style="margin-top:10px"></div></div>');
+        $('#lt-go').onclick = guard(async () => {
+          const id = $('#ct-c').value, t = $('#ct-b').value, body = id ? { campaign_id: +id } : { mode: /<[a-z][\s\S]*>/i.test(t) ? 'html' : 'text', html: /<[a-z][\s\S]*>/i.test(t) ? t : '', text: /<[a-z][\s\S]*>/i.test(t) ? '' : t };
+          $('#lt-res').textContent = 'Testing…'; const k = await api('/deliverability/links', 'POST', body), ST = { ok: '✅', slow: '🐢', broken: '❌', local: '❌', skipped: '➖', personal: '👤' };
+          $('#lt-res').innerHTML = !k.total ? 'There are no web links in this email.' : `<p><b>${k.verdict === 'ok' ? '✅ All good' : k.broken ? `❌ ${k.broken} ${k.broken === 1 ? 'link needs' : 'links need'} fixing` : `⚠️ ${k.warnings} ${k.warnings === 1 ? 'link' : 'links'} to look at`}</b> · ${k.checked} of ${k.total} tested${k.truncated ? ' (the first ' + k.checked + ')' : ''}</p>` + k.links.map((l) => `<div class="dv-item">${ST[l.status] || '❔'} <code style="word-break:break-all">${esc(l.url)}</code>${l.label ? ` <span class="hint">“${esc(l.label)}”</span>` : ''}${l.code ? ` <span class="hint">(${l.code}${l.ms ? ', ' + l.ms + ' ms' : ''})</span>` : ''}${l.finalUrl ? `<div class="hint">goes on to ${esc(l.finalUrl)}</div>` : ''}${l.notes.map((n) => `<div class="hint">➜ ${esc(n)}</div>`).join('')}</div>`).join('');
+        });
         $('#ct-c').onchange = (e) => { $('#ct-own').hidden = !!e.target.value; };
         $('#ct-go').onclick = guard(async () => {
           let body; const id = $('#ct-c').value;
@@ -112,6 +118,33 @@ export function initDeliverability(h) {
             ${id ? '<div class="row" style="margin-top:12px"><button id="ct-links">Check the links in this email</button></div><div id="ct-lk" style="margin-top:8px"></div>' : ''}<p class="hint">An estimate of how spam filters may see this email, not a guarantee.</p>`;
           $('#ct-links')?.addEventListener('click', guard(async () => { $('#ct-lk').textContent = 'Checking…'; const k = await api(`/campaigns/${id}/check-links`, 'POST'); $('#ct-lk').innerHTML = k.results.length ? k.results.map(blRow).join('') : '<p class="hint">This email has no outside links to check.</p>'; }));
         });
+      },
+      // ------------------------------------------------------------------ inbox providers
+      async providers() {
+        pane.innerHTML = '<p class="hint">Loading…</p>';
+        const days = +store.get('delivProvDays', 30) || 30, r = await api('/deliverability/providers?days=' + days); if (tab !== 'providers') return;
+        const o = r.overall;
+        pane.innerHTML = `<div class="row between"><p class="hint" style="margin:0">How your email does at each big inbox provider. A problem that hits only one of them hides in the overall numbers.</p><select id="pv-days" style="width:auto">${[7, 30, 90, 180].map((d) => `<option value="${d}" ${d === r.days ? 'selected' : ''}>Last ${d} days</option>`).join('')}</select></div>
+          ${r.hints.length ? r.hints.map((x) => `<div class="card" style="border-color:${x.level === 'high' ? COLOR.risk : COLOR.work};margin-top:10px">${x.level === 'high' ? '❌' : '⚠️'} ${esc(x.text)}</div>`).join('') : r.providers.length ? '<div class="card" style="margin-top:10px">✅ No provider stands out as a problem.</div>' : ''}
+          ${r.providers.length ? `<div class="card" style="margin-top:10px;overflow-x:auto"><table style="width:100%"><tr class="hint"><td>Provider</td><td style="text-align:right">Emails</td><td style="text-align:right">Bounced</td><td style="text-align:right">Opened</td><td style="text-align:right">Clicked</td><td style="text-align:right">Spam reports</td><td style="text-align:right">Unsubscribed</td></tr>
+            ${r.providers.map((g) => `<tr><td><b>${esc(g.name)}</b>${g.enough ? '' : ' <span class="hint">(too few to judge)</span>'}</td><td style="text-align:right">${num(g.attempted)}</td><td style="text-align:right;color:${g.bounceRate >= 0.02 ? COLOR.risk : 'inherit'}">${pct(g.bounceRate)}</td><td style="text-align:right">${pct(g.openRate, 0)}</td><td style="text-align:right">${pct(g.clickRate)}</td><td style="text-align:right;color:${g.complaintRate > 0.001 ? COLOR.risk : 'inherit'}">${pct(g.complaintRate, 2)}</td><td style="text-align:right">${pct(g.unsubRate)}</td></tr>`).join('')}
+            <tr><td><b>All together</b></td><td style="text-align:right">${num(o.attempted)}</td><td style="text-align:right">${pct(o.bounceRate)}</td><td style="text-align:right">${pct(o.openRate, 0)}</td><td></td><td style="text-align:right">${pct(o.complaintRate, 2)}</td><td></td></tr></table></div>` : '<div class="card" style="margin-top:10px">Nothing has been sent in this period yet. Once you send campaigns, the results by provider show up here.</div>'}
+          <p class="hint">Open numbers are estimates: Apple Mail and some others load images in advance, which makes opens look higher for those readers.</p>`;
+        $('#pv-days').onchange = (e) => { store.set('delivProvDays', +e.target.value); P.providers(); };
+      },
+      // ------------------------------------------------------------------ the rules Gmail and Yahoo apply
+      async rules() {
+        pane.innerHTML = '<p class="hint">Loading…</p>';
+        const [r, w] = await Promise.all([api('/deliverability/rules'), api('/deliverability/watch')]); if (tab !== 'rules') return;
+        const I = { ok: '✅', warn: '⚠️', fail: '❌', unknown: '❔' };
+        const wlog = (x) => `<div class="dv-item">⚠️ <b>${esc(x.domain)}</b>: ${esc(x.title)} went from ${esc(x.from)} to ${esc(x.to)} <span class="hint">· ${esc(ago(x.at))}</span></div>`;
+        pane.innerHTML = `<p class="hint" style="margin-top:0">Gmail and Yahoo block bulk email from senders that break these rules. <b>${r.passed} of ${r.total}</b> are in place.</p>
+          ${r.rules.map((x) => `<div class="card" style="margin-top:8px"><div class="row between"><b>${I[x.status]} ${esc(x.title)}</b></div><div class="hint">${esc(x.why)}</div><div style="margin-top:4px">${esc(x.detail)}</div>${x.status !== 'ok' && x.fix ? `<div class="hint" style="margin-top:4px">➜ ${esc(x.fix)}</div>` : ''}</div>`).join('')}
+          <div class="card" style="margin-top:14px"><h3 style="margin-top:0">👀 Daily watch on your email setup</h3><p class="hint" style="margin-top:0">Every day MailPilot checks your sending domains again. If a record disappears or a policy gets worse, you are emailed (to your alert address) before subscribers notice.</p>
+            <label class="mx-opt"><input type="checkbox" id="wt-on" ${w.on ? 'checked' : ''}> <span>Check my domains every day</span></label>
+            <div class="row" style="margin-top:8px"><button id="wt-run">Check now</button><span class="hint">${w.last ? 'Last checked ' + esc(ago(w.last)) : 'Not checked yet'}</span></div><div id="wt-res" style="margin-top:8px">${w.log.length ? '<h4 style="margin:8px 0 4px">Recent changes</h4>' + w.log.map(wlog).join('') : ''}</div></div>`;
+        $('#wt-on').onchange = guard(async (e) => { await api('/deliverability/watch', 'PUT', { on: e.target.checked }); toast(e.target.checked ? 'Daily watch is on' : 'Daily watch is off'); });
+        $('#wt-run').onclick = guard(async () => { $('#wt-res').textContent = 'Checking…'; const x = await api('/deliverability/watch/run', 'POST'); $('#wt-res').innerHTML = x.changes.length ? x.changes.map(wlog).join('') : `✅ Nothing got worse${x.checked ? ' across ' + x.checked + (x.checked === 1 ? ' domain' : ' domains') : ''}.`; });
       },
       // ------------------------------------------------------------------ blocklists
       blocklists() {

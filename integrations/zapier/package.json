@@ -1,0 +1,12 @@
+{
+  "name": "mailpilot-zapier",
+  "version": "1.0.0",
+  "description": "MailPilot for Zapier: new subscribers, unsubscribes, bounces and more as triggers; add contacts, tag, send email as actions.",
+  "main": "index.js",
+  "license": "MIT",
+  "private": true,
+  "scripts": { "test": "node test.js", "validate": "zapier validate", "push": "zapier push" },
+  "dependencies": { "zapier-platform-core": "^16.0.0" },
+  "devDependencies": { "zapier-platform-cli": "^16.0.0" },
+  "zapier": { "convertedByCLIVersion": "16.0.0" }
+}

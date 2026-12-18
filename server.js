@@ -44,6 +44,10 @@ import { atRisk, stoppedBySoft } from './lib/softbounce.js';
 import * as texts from './lib/texts.js';
 import { handlers as apiHandlers } from './lib/apiV1.js';
 import { listInsights } from './lib/listinsights.js';
+import { checkLinks } from './lib/linkcheck.js';
+import { providerReport } from './lib/provreport.js';
+import { bulkSenderRules } from './lib/bulkrules.js';
+import { runWatch, watchState, setWatch } from './lib/domainwatch.js';
 import { renderPage, pageStyle, savePageStyle, samplePage, brandNow, FONTS as PAGE_FONTS } from './lib/pagestyle.js';
 import { t as tr, pageLang, dirOf, languageSetting, saveLanguage, languageList } from './lib/i18n.js';
 import { recentTransactional } from './lib/transactional.js';
@@ -1268,6 +1272,18 @@ route('POST', '/api/segments/preview', ({ body }) => {
 });
 
 // ---------- blocklists ----------
+// ---- more delivery tooling: link check before sending, the rules Gmail and Yahoo apply, per-provider results, a daily watch on your setup
+route('POST', '/api/deliverability/links', async ({ body }) => {
+  let tpl = body;
+  if (body.campaign_id) { const c = need(get('SELECT * FROM campaigns WHERE id=?', Number(body.campaign_id)), 'Campaign not found.'); tpl = { mode: c.mode, html: c.html, text: c.text }; }
+  need(String(tpl.html || '').trim() || String(tpl.text || '').trim(), 'There is no email to check yet.');
+  return checkLinks(tpl);
+});
+route('GET', '/api/deliverability/rules', () => bulkSenderRules());
+route('GET', '/api/deliverability/providers', ({ query }) => providerReport(Number(query.days) || 30));
+route('GET', '/api/deliverability/watch', () => watchState());
+route('PUT', '/api/deliverability/watch', ({ body }) => { setWatch(body.on !== false); return watchState(); });
+route('POST', '/api/deliverability/watch/run', async () => { const r = await runWatch({ notify: (s, t) => notifyOwner(s, t, 'domainwatch') }); return { ...r, ...watchState() }; });
 route('POST', '/api/deliverability/blocklist', async ({ body }) => {
   let targets = body.targets;
   if (!targets?.length) {

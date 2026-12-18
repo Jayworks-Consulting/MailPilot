@@ -390,6 +390,15 @@ A three-pane mailbox: **folders** (with unread counts) on the left, the **messag
 - Automations: welcome/drip series triggered when a contact joins a list
 - Inbox (IMAP) with reply, quick one-off emails, Test Outbox
 
+## More delivery tooling
+**Deliverability** has three new areas, next to the checks it already had:
+- **Test every link** (Content check): opens each link in an email, follows redirects, and reports broken pages, slow sites, shortened links, plain `http://`, bare IP addresses, addresses that only work on your own computer, and links whose visible words name a different website than where they go (a phishing signal). Personalised links such as the unsubscribe link are recognised and skipped.
+- **Inbox providers**: bounces, opens, clicks, spam reports and unsubscribes per provider (Gmail, Yahoo and AOL, Outlook and Hotmail, Apple, Proton, everything else), with a plain-words hint when one provider stands out. A problem at only one provider is invisible in the overall numbers.
+- **Gmail and Yahoo rules**: the seven rules these providers apply to bulk senders (SPF, DKIM, a DMARC policy, one-click unsubscribe, spam complaints under 0.3%, a postal address, sending from your own domain), checked against your setup. It also holds the **daily watch**: every day each sending domain is checked again, and you are emailed if something got worse (a record disappeared, a policy weakened). Switch it off or run it now from the same tab.
+
+## Zapier, Make and n8n
+`integrations/zapier` is a ready-made Zapier app (nine instant triggers, seven actions, a contact search) for your own Zapier account: see its README for the five-minute setup. The API grew to support it and works the same for Make and n8n: `GET /api/v1/contacts` (newest people), `GET /api/v1/contacts/find?email=` (an empty list when nobody matches), `POST /api/v1/contacts/lists` (add and remove), and subscriptions for "tell me when…": `POST /api/v1/hooks` (url, event), `GET /api/v1/hooks`, `DELETE /api/v1/hooks/ID`, plus `GET /api/v1/samples/EVENT` for example payloads. Subscriptions made through the API are named "API: …" in your webhook list, are limited to 200, and cannot remove the webhooks you made by hand.
+
 ## Import modes and the import report
 **Contacts → Import** asks what the import should do: *add and update* (the default), *add new people only* (existing people untouched), *add and replace existing details* (the file becomes the truth for name, details and tags), *unsubscribe these people* (from one list, or from everything), *block these people* (even strangers, so they can never be emailed or added again) and *remove these people from a list*. **Check first** runs the whole import and undoes it, so you see how many would be added, updated, skipped or rejected before anything changes. After an import you can download a CSV of every row that needed a look (row number, email, what happened). People who unsubscribed or bounced are never re-added by any import.
 
