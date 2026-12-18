@@ -42,6 +42,7 @@ import { scoreSubject, ideasFor, detectGoal, clientInsights, sendCoach, brandNam
 import * as tfa from './lib/twofactor.js';
 import { atRisk, stoppedBySoft } from './lib/softbounce.js';
 import * as texts from './lib/texts.js';
+import { t as tr, pageLang, dirOf, languageSetting, saveLanguage, languageList } from './lib/i18n.js';
 import { recentTransactional } from './lib/transactional.js';
 import { archiveSettings, saveArchiveSettings, messageEmail, archivePage, archiveIndex, archiveFeed } from './lib/archive.js';
 import { privacySettings, privacyView, savePrivacy, checkEmail, captchaHtml, captchaOn, captchaToken, verifyCaptcha, recordConsent, recordConfirmation, preferenceLists, savePreferences, exportData, eraseContact } from './lib/privacy.js';
@@ -211,6 +212,8 @@ route('GET', '/api/settings', () => ({
   base_url: baseUrl(), company_address: getSetting('company_address'), alert_email: getSetting('alert_email'), data_dir: DATA_DIR, port: PORT,
 }));
 // the unsubscribe footer added to every marketing email: the wording of the link, whether your address shows, how it looks
+route('GET', '/api/language', () => ({ value: languageSetting(), languages: languageList() }));
+route('PUT', '/api/language', ({ body }) => { try { saveLanguage(body.value); } catch (e) { throw Object.assign(new Error(e.message), { status: 400 }); } return { value: languageSetting(), languages: languageList() }; });
 route('GET', '/api/footer', () => footerSettings());
 route('PUT', '/api/footer', ({ body }) => { const f = cleanFooter({ ...footerSettings(), ...body }); setSetting('footer_style', JSON.stringify(f)); return f; });
 // the header and footer details of every email: what is in them, and the sample you see while you edit
@@ -1946,6 +1949,7 @@ const formPage = (title, body) => pageShell(title, body);
 
 const lumOf = (h) => { const n = parseInt(String(h).slice(1), 16); return (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255; };
 function renderForm(f0, o = {}) {
+  const L = o.lang || pageLang(null), w = (k) => tr(L, k);
   const f = { ...f0, fields: parseJ(f0.fields, []), style: { ...STYLE_DEF, ...parseJ(f0.style, {}) } };
   const s = f.style, ref = formRef(f.id), val = o.values || {};
   const ink = lumOf(s.accent) > 0.6 ? '#111827' : '#ffffff', dark = s.bg ? lumOf(s.bg) < 0.4 : lumOf(s.text) > 0.6;
@@ -1953,18 +1957,18 @@ function renderForm(f0, o = {}) {
   const inp = (type, name, ph, extra = '') => `<input type="${type}" name="${esc(name)}" placeholder="${esc(ph)}" value="${esc(val[name] || '')}" ${extra}>`;
   const wrap = (label, inner) => `<div class="fld">${s.labels ? `<label><span>${esc(label)}</span>${inner}</label>` : inner}</div>`;
   const extras = [];
-  if (f.ask_name) extras.push(wrap('First name', inp('text', 'first_name', 'First name', 'autocomplete="given-name"')));
+  if (f.ask_name) extras.push(wrap(w('form.first'), inp('text', 'first_name', w('form.first'), 'autocomplete="given-name"')));
   for (const x of f.fields) {
     const req = x.required ? 'required' : '', k = x.key;
-    if (x.type === 'select') extras.push(wrap(x.label, `<select name="${esc(k)}" ${req}><option value="">${esc(s.labels ? 'Choose…' : x.label + (x.required ? ' *' : ''))}</option>${(x.options || []).map((op) => `<option ${val[k] === op ? 'selected' : ''}>${esc(op)}</option>`).join('')}</select>`));
+    if (x.type === 'select') extras.push(wrap(x.label, `<select name="${esc(k)}" ${req}><option value="">${esc(s.labels ? w('form.choose') : x.label + (x.required ? ' *' : ''))}</option>${(x.options || []).map((op) => `<option ${val[k] === op ? 'selected' : ''}>${esc(op)}</option>`).join('')}</select>`));
     else if (x.type === 'textarea') extras.push(wrap(x.label, `<textarea name="${esc(k)}" rows="4" maxlength="1500" placeholder="${esc(x.label + (x.required && !s.labels ? ' *' : ''))}" ${req}>${esc(val[k] || '')}</textarea>`));
     else if (x.type === 'date') extras.push(`<div class="fld"><label><span>${esc(x.label)}${x.required ? ' *' : ''}</span><input type="date" name="${esc(k)}" value="${esc(val[k] || '')}" ${req}></label></div>`);
     else if (x.type === 'multi') extras.push(`<fieldset class="grp"><legend>${esc(x.label)}${x.required ? ' *' : ''}</legend>${(x.options || []).map((op) => `<label class="chk"><input type="checkbox" name="${esc(k)}" value="${esc(op)}"> <span>${esc(op)}</span></label>`).join('')}</fieldset>`);
     else if (x.type === 'checkbox') extras.push(`<div class="fld"><label class="chk"><input type="checkbox" name="${esc(k)}" value="Yes" ${req} ${val[k] ? 'checked' : ''}> <span>${esc(x.label)}</span></label></div>`);
     else extras.push(wrap(x.label, inp(x.type === 'tel' ? 'tel' : 'text', k, x.label + (x.required && !s.labels ? ' *' : ''), `${req} ${x.type === 'tel' ? 'autocomplete="tel"' : k === 'company' ? 'autocomplete="organization"' : k === 'last_name' ? 'autocomplete="family-name"' : ''}`)));
   }
-  const emailHtml = wrap('Email address', inp('email', 'email', 'Your email address', 'required autocomplete="email"'));
-  const btn = `<button type="submit">${esc(f.button_text || 'Subscribe')}</button>`;
+  const emailHtml = wrap(w('form.email'), inp('email', 'email', w('form.email_ph'), 'required autocomplete="email"'));
+  const btn = `<button type="submit">${esc(!f.button_text || f.button_text === FORM_DEF.button_text ? w('form.subscribe') : f.button_text)}</button>`;
   const inline = s.layout === 'inline' && !extras.length && !f.consent_text && !o.captcha;
   const body = inline ? `<div class="inl">${emailHtml}${btn}</div>` : `${extras.join('')}${emailHtml}${f.consent_text ? `<div class="fld"><label class="chk"><input type="checkbox" name="consent" value="1" required> <span>${esc(f.consent_text)}</span></label></div>` : ''}${o.captcha || ''}${btn}`;
   const css = `*{box-sizing:border-box}html{background:transparent}body{margin:0;padding:${o.embed ? '2px' : '18px'};font-family:${FONTS[s.font]};color:${s.text};font-size:16px;line-height:1.45}
@@ -1987,17 +1991,17 @@ h();if(window.ResizeObserver)new ResizeObserver(h).observe(document.body);
 function say(t,ok){var e=f.querySelector('.err');if(!e){e=document.createElement('div');e.className='err';e.setAttribute('role','alert');f.insertBefore(e,f.firstChild)}e.textContent=t;h()}
 f.addEventListener('submit',function(ev){ev.preventDefault();b.disabled=true;
 fetch(f.action,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','Accept':'application/json'},body:new URLSearchParams(new FormData(f)).toString()}).then(function(r){return r.json()}).then(function(j){
-if(!j.ok){b.disabled=false;try{if(window.turnstile)turnstile.reset();if(window.hcaptcha)hcaptcha.reset()}catch(e){}say(j.error||'Something went wrong. Please try again.');return}
+if(!j.ok){b.disabled=false;try{if(window.turnstile)turnstile.reset();if(window.hcaptcha)hcaptcha.reset()}catch(e){}say(j.error||${JSON.stringify(w('form.error'))});return}
 if(j.redirect){try{parent.postMessage({mpForm:ref,done:1,redirect:j.redirect},'*')}catch(e){}if(window.top===window)location.href=j.redirect;return}
 var d=document.createElement('div');d.className='ok';d.setAttribute('role','status');d.textContent=j.message;f.innerHTML='';f.appendChild(d);try{parent.postMessage({mpForm:ref,done:1},'*')}catch(e){}h()
 }).catch(function(){f.submit()})})})()</script>`;
-  return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(f.name || 'Signup form')}</title><style>${css}</style>
+  return `<!doctype html><html lang="${L}" dir="${dirOf(L)}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(f.name || 'Signup form')}</title><style>${css}</style>
 <body><form method="post" action="${o.preview ? '#' : '/f/' + ref}" data-ref="${esc(ref)}">${o.source ? `<input type="hidden" name="src" value="${esc(o.source)}">` : ''}
 ${o.note ? `<div class="err" role="alert">${esc(o.note)}</div>` : ''}${f.title ? `<h2>${esc(f.title)}</h2>` : ''}${f.description ? `<p class="desc">${esc(f.description)}</p>` : ''}
 ${body}
 <input name="website" tabindex="-1" autocomplete="off" style="position:absolute;left:-9999px" aria-hidden="true">
 <input type="hidden" name="t" value="${Date.now()}">
-<p class="fine">${f.double_optin ? 'You will get an email to confirm. ' : ''}Unsubscribe any time.</p>
+<p class="fine">${f.double_optin ? w('form.confirm_note') + ' ' : ''}${w('form.fine')}</p>
 </form>${script}</body></html>`;
 }
 
@@ -2067,7 +2071,7 @@ async function handlePublic(req, res, url) {
         run('UPDATE forms SET views=COALESCE(views,0)+1 WHERE id=?', f.id);
         if (src) run('INSERT INTO form_source_views(form_id,source,views) VALUES(?,?,1) ON CONFLICT(form_id,source) DO UPDATE SET views=views+1', f.id, src);
       }
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(renderForm(f, { embed: url.searchParams.get('embed') === '1', source: src, captcha: captchaHtml() })); return true;
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(renderForm(f, { lang: pageLang(req.headers['accept-language']), embed: url.searchParams.get('embed') === '1', source: src, captcha: captchaHtml() })); return true;
     }
     if (req.method !== 'POST') { send(res, 405, 'Method not allowed', 'text/plain'); return true; }
     const raw = await readBody(req);
@@ -2083,7 +2087,7 @@ async function handlePublic(req, res, url) {
       else { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(formPage('Thank you', `<h2>${esc(f.success_message)}</h2>`)); }
       return true;
     };
-    const fail = (msg, code = 400) => { if (wantsJson) return jsonOut(code, { ok: false, error: msg }); res.writeHead(code, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(renderForm(f, { note: msg, values: data, source: cleanSource(data.src), captcha: captchaHtml() })); return true; };
+    const fail = (msg, code = 400) => { if (wantsJson) return jsonOut(code, { ok: false, error: msg }); res.writeHead(code, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(renderForm(f, { lang: pageLang(req.headers['accept-language']), note: msg, values: data, source: cleanSource(data.src), captcha: captchaHtml() })); return true; };
     if (f.status === 'off') return fail('Signups are closed right now.', 403);
     const email = String(data.email || '').trim().toLowerCase();
     const elapsed = Date.now() - Number(data.t || 0);
@@ -2576,7 +2580,7 @@ route('GET', '/api/campaigns/:id/analytics', ({ params }) => {
 
 // ---------- public tracking endpoints ----------
 const GIF = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
-const pageShell = (title, body) => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><body style="font-family:system-ui,Arial;max-width:480px;margin:12vh auto;padding:0 20px;color:#222;text-align:center">${body}</body>`;
+const pageShell = (title, body, lang = 'en') => `<!doctype html><html lang="${lang}" dir="${dirOf(lang)}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><body style="font-family:system-ui,Arial;max-width:480px;margin:12vh auto;padding:0 20px;color:#222;text-align:center">${body}</body>`;
 
 function unsubscribe(m) {
   emit('unsub', { contact_id: m.contact_id, campaign_id: m.campaign_id, source: 'link' });
@@ -2697,64 +2701,65 @@ async function handleTracking(req, res, url) {
   if ((m = url.pathname.match(/^\/v\/((?:w\d+x)?[a-f0-9]+)$/))) {                            // view in browser: the email this person received, as a page
     const msg = get('SELECT * FROM messages WHERE token=?', m[1]);
     const built = msg && messageEmail(msg, baseUrl());
-    if (!built) { send(res, 404, pageShell('Not found', '<h2>This email is no longer available</h2>'), 'text/html'); return true; }
+    if (!built) { const L = pageLang(req.headers['accept-language']); send(res, 404, pageShell(tr(L, 'notfound'), `<h2>${esc(tr(L, 'email.gone'))}</h2>`, L), 'text/html'); return true; }
     const body = built.html || `<pre style="font:16px/1.5 system-ui,sans-serif;white-space:pre-wrap;max-width:640px;margin:24px auto;padding:0 16px">${esc(built.text || '')}</pre>`;
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'private, no-store', 'X-Robots-Tag': 'noindex', 'Content-Security-Policy': WEB_CSP, 'Referrer-Policy': 'no-referrer' });
     res.end(body); return true;
   }
   if ((m = url.pathname.match(/^\/archive\/w(\d+)x(?:\/(feed\.xml|\d+))?$/))) {                  // the public archive: only what the admin chose to publish
     const base = baseUrl(), ws = Number(m[1]);
-    if (!m[2]) { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300', 'Content-Security-Policy': WEB_CSP }); res.end(archiveIndex(base, ws)); return true; }
-    if (m[2] === 'feed.xml') { res.writeHead(200, { 'Content-Type': 'application/rss+xml; charset=utf-8', 'Cache-Control': 'public, max-age=300' }); res.end(archiveFeed(base, ws)); return true; }
+    if (!m[2]) { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300', 'Content-Security-Policy': WEB_CSP }); res.end(archiveIndex(base, ws, pageLang(req.headers['accept-language']))); return true; }
+    if (m[2] === 'feed.xml') { res.writeHead(200, { 'Content-Type': 'application/rss+xml; charset=utf-8', 'Cache-Control': 'public, max-age=300' }); res.end(archiveFeed(base, ws, pageLang(req.headers['accept-language']))); return true; }
     const page = archivePage(Number(m[2]), base, ws);
-    if (!page) { send(res, 404, pageShell('Not found', '<h2>That email is not published</h2>'), 'text/html'); return true; }
+    if (!page) { const L = pageLang(req.headers['accept-language']); send(res, 404, pageShell(tr(L, 'notfound'), `<h2>${esc(tr(L, 'email.unpublished'))}</h2>`, L), 'text/html'); return true; }
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300', 'X-Robots-Tag': 'noindex', 'Content-Security-Policy': WEB_CSP, 'Referrer-Policy': 'no-referrer' });
     res.end(page.html); return true;
   }
   if ((m = url.pathname.match(/^\/u\/((?:w\d+x)?[a-f0-9]+)(?:\/(data|erase))?$/))) {
     const msg = get('SELECT * FROM messages WHERE token=?', m[1]);
-    const page = (title, body, code = 200) => { send(res, code, pageShell(title, body), 'text/html'); return true; };
-    if (!msg) return page('Not found', '<h2>Link not recognised</h2>', 404);
+    const L = pageLang(req.headers['accept-language']), w = (k) => esc(tr(L, k));
+    const page = (title, body, code = 200) => { send(res, code, pageShell(title, body, L), 'text/html'); return true; };
+    if (!msg) return page(tr(L, 'notfound'), `<h2>${w('link.unknown')}</h2>`, 404);
     const me = `/u/${m[1]}`, who = get('SELECT * FROM contacts WHERE id=?', msg.contact_id), ps = privacySettings();
-    const gone = '<h2>You have been unsubscribed.</h2><p>You will not receive any more emails from us.</p>';
+    const gone = `<h2>${w('unsub.done')}</h2><p>${w('unsub.done2')}</p>`;
     // a copy of what is held about them
     if (m[2] === 'data') {
-      if (!who || !ps.pref_export) return page('Not available', '<h2>This is not available.</h2><p>Please contact the sender to ask for a copy of your data.</p>', 404);
+      if (!who || !ps.pref_export) return page(tr(L, 'na.title'), `<h2>${w('na.head')}</h2><p>${w('na.export')}</p>`, 404);
       recordActivity({ who: 'A contact', role: '', ws: currentWs(), action: 'A contact downloaded their own data' });
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': 'attachment; filename="my-data.json"', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify(exportData(who.id), null, 2)); return true;
     }
     // deleting it: ask first, then do it
     if (m[2] === 'erase') {
-      if (!who || !ps.pref_erase) return page('Not available', '<h2>This is not available.</h2><p>Please contact the sender to ask for your data to be deleted.</p>', 404);
+      if (!who || !ps.pref_erase) return page(tr(L, 'na.title'), `<h2>${w('na.head')}</h2><p>${w('na.erase')}</p>`, 404);
       if (req.method === 'POST') {
         const f = new URLSearchParams(await readBody(req).catch(() => ''));
         if (f.get('confirm') !== 'yes') { res.writeHead(303, { Location: me }); res.end(); return true; }
         eraseContact(who.id, { keepBlock: true });
         recordActivity({ who: 'A contact', role: '', ws: currentWs(), action: 'A contact deleted their own data' });
-        return page('Deleted', '<h2>Your data has been deleted.</h2><p>Your email address was added to our do-not-email list, so you will not be contacted again.</p>');
+        return page(tr(L, 'erase.done_title'), `<h2>${w('erase.done')}</h2><p>${w('erase.done2')}</p>`);
       }
-      return page('Delete my data', `<h2>Delete everything we hold about you?</h2><p>This removes your details, your subscriptions and your email history. It cannot be undone.</p><form method="post" action="${me}/erase"><input type="hidden" name="confirm" value="yes"><button style="font-size:16px;padding:10px 22px;border:0;border-radius:6px;background:#b91c1c;color:#fff;cursor:pointer">Yes, delete my data</button></form><p><a href="${me}">No, go back</a></p>`);
+      return page(tr(L, 'erase.title'), `<h2>${w('erase.ask')}</h2><p>${w('erase.explain')}</p><form method="post" action="${me}/erase"><input type="hidden" name="confirm" value="yes"><button style="font-size:16px;padding:10px 22px;border:0;border-radius:6px;background:#b91c1c;color:#fff;cursor:pointer">${w('erase.yes')}</button></form><p><a href="${me}">${w('erase.no')}</a></p>`);
     }
     if (req.method === 'POST') {
       const f = new URLSearchParams(await readBody(req).catch(() => '')), act = f.get('action');
       if (act === 'save' && who) {                                              // they chose which lists to keep
         const r = savePreferences(who.id, f.getAll('keep'));
-        if (r.everything) { unsubscribe(msg); return page('Unsubscribed', gone); }
-        return page('Saved', `<h2>Your choices are saved.</h2><p>Thank you. You will only get the emails you kept.</p><p><a href="${me}">Change them again</a></p>`);
+        if (r.everything) { unsubscribe(msg); return page(tr(L, 'unsub.title'), gone); }
+        return page(tr(L, 'prefs.saved_title'), `<h2>${w('prefs.saved')}</h2><p>${w('prefs.saved2')}</p><p><a href="${me}">${w('prefs.change')}</a></p>`);
       }
       unsubscribe(msg);                                                        // "unsubscribe from everything", or the one-click request a mail app sends
-      return page('Unsubscribed', gone);
+      return page(tr(L, 'unsub.title'), gone);
     }
     const lists = who && who.status === 'subscribed' ? preferenceLists(who.id) : [];
     if (lists.length) {
-      const own = (ps.pref_export || ps.pref_erase) ? `<hr style="border:0;border-top:1px solid #ddd;margin:22px 0 12px"><p style="font-size:14px;color:#555">Your data: ${[ps.pref_export ? `<a href="${me}/data">download a copy</a>` : '', ps.pref_erase ? `<a href="${me}/erase">delete it</a>` : ''].filter(Boolean).join(' · ')}</p>` : '';
-      return page('Your email preferences', `<h2>Your email preferences</h2><p style="color:#555">Choose what you would like to keep receiving.</p>
+      const own = (ps.pref_export || ps.pref_erase) ? `<hr style="border:0;border-top:1px solid #ddd;margin:22px 0 12px"><p style="font-size:14px;color:#555">${w('own.label')} ${[ps.pref_export ? `<a href="${me}/data">${w('own.download')}</a>` : '', ps.pref_erase ? `<a href="${me}/erase">${w('own.delete')}</a>` : ''].filter(Boolean).join(' · ')}</p>` : '';
+      return page(tr(L, 'prefs.title'), `<h2>${w('prefs.title')}</h2><p style="color:#555">${w('prefs.intro')}</p>
         <form method="post" action="${me}" style="text-align:left;max-width:380px;margin:0 auto">${lists.map((l) => `<label style="display:block;margin:10px 0;padding:10px 12px;border:1px solid #d5d9e2;border-radius:8px;cursor:pointer"><input type="checkbox" name="keep" value="${l.id}" ${l.subscribed ? 'checked' : ''}> <b>${esc(l.name)}</b>${l.about ? `<div style="font-size:13px;color:#666;margin-left:22px">${esc(l.about)}</div>` : ''}</label>`).join('')}
-        <div style="text-align:center;margin-top:14px"><button name="action" value="save" style="font-size:16px;padding:10px 22px;border:0;border-radius:6px;background:#2563eb;color:#fff;cursor:pointer">Save my choices</button></div>
-        <div style="text-align:center;margin-top:12px"><button name="action" value="all" style="font-size:14px;padding:6px 12px;border:0;background:none;color:#b91c1c;text-decoration:underline;cursor:pointer">Unsubscribe me from everything</button></div></form>${own}`);
+        <div style="text-align:center;margin-top:14px"><button name="action" value="save" style="font-size:16px;padding:10px 22px;border:0;border-radius:6px;background:#2563eb;color:#fff;cursor:pointer">${w('prefs.save')}</button></div>
+        <div style="text-align:center;margin-top:12px"><button name="action" value="all" style="font-size:14px;padding:6px 12px;border:0;background:none;color:#b91c1c;text-decoration:underline;cursor:pointer">${w('prefs.all')}</button></div></form>${own}`);
     }
-    return page('Unsubscribe', `<h2>Unsubscribe from our emails?</h2><form method="post"><button style="font-size:16px;padding:10px 22px;border:0;border-radius:6px;background:#2563eb;color:#fff;cursor:pointer">Yes, unsubscribe me</button></form>${who && (ps.pref_export || ps.pref_erase) ? `<p style="font-size:14px;color:#555;margin-top:22px">Your data: ${[ps.pref_export ? `<a href="${me}/data">download a copy</a>` : '', ps.pref_erase ? `<a href="${me}/erase">delete it</a>` : ''].filter(Boolean).join(' · ')}</p>` : ''}`);
+    return page(tr(L, 'unsub.title'), `<h2>${w('unsub.ask')}</h2><form method="post"><button style="font-size:16px;padding:10px 22px;border:0;border-radius:6px;background:#2563eb;color:#fff;cursor:pointer">${w('unsub.yes')}</button></form>${who && (ps.pref_export || ps.pref_erase) ? `<p style="font-size:14px;color:#555;margin-top:22px">${w('own.label')} ${[ps.pref_export ? `<a href="${me}/data">${w('own.download')}</a>` : '', ps.pref_erase ? `<a href="${me}/erase">${w('own.delete')}</a>` : ''].filter(Boolean).join(' · ')}</p>` : ''}`);
   }
   return false;
 }

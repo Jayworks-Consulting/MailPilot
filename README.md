@@ -390,6 +390,9 @@ A three-pane mailbox: **folders** (with unread counts) on the left, the **messag
 - Automations: welcome/drip series triggered when a contact joins a list
 - Inbox (IMAP) with reply, quick one-off emails, Test Outbox
 
+## Languages for public pages
+Settings → General → **Language of public pages** sets the language of everything your subscribers see that you did not write yourself: the unsubscribe, preference, download-my-data and delete-my-data pages, signup forms (field names, button and small print), the public archive and its RSS feed, "not found" pages, and the standard words in an email footer and in the "view in browser" line. Choose **English, Français, Español, Português, Deutsch, العربية** (right to left), **Hausa, Yorùbá** or **Igbo**, or **match each visitor's browser**, which falls back to English. Email footers cannot know a reader's browser, so with "match each visitor" they stay in English. Anything you wrote (subjects, email bodies, form titles, a footer wording you changed, a button label you chose) is never translated. MailPilot's own screens stay in English. Hausa, Yorùbá and Igbo were written without a native reviewer and are marked **draft**: please have a speaker read them before relying on them. To add a language, add a block to `lib/i18n.js`; a test checks that every language has every word.
+
 ## Text messages (SMS and WhatsApp)
 The **Texts** page sends SMS and WhatsApp campaigns next to your email. It is built around consent, because texts are far more intrusive than email and the rules are stricter:
 - **A separate yes.** Agreeing to emails is not agreeing to texts. A contact is texted only if they have a phone number **and** are marked as having agreed to that channel (the two tick boxes in their profile, or `sms_consent` / `whatsapp_consent` in the API). The date and where it came from are kept as proof and appear in their data export.

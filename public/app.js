@@ -1420,6 +1420,18 @@ views.settings = async (op, id) => {
     $('#wv-save', el).onclick = guard(async () => { await api('/archive', 'PUT', { view_link: $('#wv-line', el).checked, view_text: $('#wv-text', el).value, title: $('#wv-title', el).value, about: $('#wv-about', el).value }); toast('Saved'); });
   }).catch(() => {});
 
+  // ---- the language people see on unsubscribe pages, signup forms and the archive
+  api('/language').then((g) => {
+    const el = document.createElement('div'); el.className = 'card';
+    el.innerHTML = `<h2>Language of public pages</h2>
+      <p>The unsubscribe and preference pages, signup forms, the public archive, “not found” pages and the standard words in an email footer. Anything you write yourself (subjects, emails, form titles) stays as you wrote it, and MailPilot itself stays in English.</p>
+      <div class="field"><label>Language</label><select id="lg-sel"><option value="auto" ${g.value === 'auto' ? 'selected' : ''}>Match each visitor’s browser (English if unsure)</option>${g.languages.map((l) => `<option value="${l.code}" ${g.value === l.code ? 'selected' : ''}>${esc(l.name)}${l.draft ? ' (draft)' : ''}</option>`).join('')}</select></div>
+      <p class="hint">Emails cannot know the reader’s browser, so with “match each visitor” the email footer stays in English. Languages marked draft were written without a native reviewer: please have a speaker check them before you rely on them.</p>
+      <div class="row"><button class="primary" id="lg-save">Save</button></div>`;
+    $('#main').append(el);
+    $('#lg-save', el).onclick = guard(async () => { await api('/language', 'PUT', { value: $('#lg-sel', el).value }); toast('Saved'); });
+  }).catch(() => {});
+
   // ---- two-step sign-in (the admin's own: operators never see it)
   api('/security').then((sec) => {
     if (sec.role === 'operator') return;
