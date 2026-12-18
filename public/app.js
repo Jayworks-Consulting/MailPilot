@@ -10,6 +10,7 @@ import { initInbox } from './inbox.js';
 import { initCalendar } from './calendar.js';
 import { initForms } from './forms.js';
 import { initSurveys } from './surveys.js';
+import { initTexts } from './texts.js';
 import { initTemplates } from './templates.js';
 import { initClients } from './clients.js';
 import { initReports } from './reports.js';
@@ -411,7 +412,8 @@ NAV.splice(3, 0, ['reports', '📊', 'Reports']);
 NAV.splice(4, 0, ['calendar', '🗓', 'Calendar']);
 NAV.push(['analytics', '📈', 'Analytics']);
 NAV.push(['surveys', '📋', 'Surveys']);
-const NAV_GROUPS = [['', ['dashboard']], ['Work', ['campaigns', 'calendar', 'automations', 'analytics', 'inbox']], ['Audience', ['contacts', 'forms', 'surveys', 'templates']], ['Clients', ['clients', 'reports']], ['Tools', ['deliverability']]];
+NAV.push(['texts', '💬', 'Texts']);
+const NAV_GROUPS = [['', ['dashboard']], ['Work', ['campaigns', 'texts', 'calendar', 'automations', 'analytics', 'inbox']], ['Audience', ['contacts', 'forms', 'surveys', 'templates']], ['Clients', ['clients', 'reports']], ['Tools', ['deliverability']]];
 {
   const byId = Object.fromEntries(NAV.map((n) => [n[0], n])), link = ([id, ic, label]) => `<a data-id="${id}" href="#/${id}">${ic} ${label}</a>`;
   $('#nav').innerHTML = NAV_GROUPS.map(([label, ids]) => (label ? `<div class="nav-label">${label}</div>` : '') + ids.map((id) => byId[id]).filter(Boolean).map(link).join('')).join('') + '<div class="nav-spacer"></div>' + (byId.settings ? link(byId.settings) : '');
@@ -557,7 +559,7 @@ async function route() {
   window.__viewCleanup = null;
   const my = ++navToken;
   const [, name = 'dashboard', ...rest] = location.hash.slice(1).split('/');
-  $$('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.id === (name === 'campaign' ? 'campaigns' : name === 'automation' ? 'automations' : name === 'form' ? 'forms' : name === 'survey' ? 'surveys' : name === 'client' ? 'clients' : name)));
+  $$('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.id === (name === 'campaign' ? 'campaigns' : name === 'automation' ? 'automations' : name === 'form' ? 'forms' : name === 'survey' ? 'surveys' : name === 'text' ? 'texts' : name === 'client' ? 'clients' : name)));
   const v = views[name] || views.dashboard;
   main.innerHTML = '<p class="sub">Loading…</p>';
   try { await loadRefs(); if (my !== navToken) return; await v(...rest); } catch (e) { if (my === navToken) main.innerHTML = `<div class="card"><h2>Something went wrong</h2><p>${esc(e.message)}</p></div>`; }
@@ -1014,6 +1016,8 @@ function editContact(c) {
     <div class="field"><label>Email</label><input id="k-em" value="${esc(c?.email)}" ${c ? 'disabled' : ''}></div><div class="field"><label>Tags <span class="hint">(comma-separated)</span></label><input id="k-tg" value="${esc(c?.tags)}"></div>
     <div class="field"><label>Extra fields <span class="hint">(one per line as <code>company=Acme</code> — use as {{company}})</span></label><textarea id="k-fl" rows="3">${esc(Object.entries(c?.fields || {}).map(([k, v]) => `${k}=${v}`).join('\n'))}</textarea></div>
     <div class="field"><label>Lists</label><div class="chips" id="k-ls">${cache.lists.map((l) => `<span class="chip ${c?.list_ids?.includes(l.id) ? 'on' : ''}" data-id="${l.id}">${esc(l.name)}</span>`).join('') || '<span class="hint">No lists</span>'}</div></div>
+    <div class="field"><label>Mobile number <span class="hint">(for texts, with the country code, like +2348012345678)</span></label><input id="k-ph" value="${esc(c?.phone)}" placeholder="+2348012345678">
+      ${c ? `<div class="row" style="margin-top:6px;gap:16px"><label><input type="checkbox" id="k-sms" ${c.sms_status === 'subscribed' ? 'checked' : ''}> Agreed to SMS</label><label><input type="checkbox" id="k-wa" ${c.wa_status === 'subscribed' ? 'checked' : ''}> Agreed to WhatsApp</label></div><div class="hint">Only tick these when this person told you they want texts. Agreeing to emails does not count.${c.text_consent_at ? ` Recorded ${esc(dt(c.text_consent_at))}${c.text_consent_source ? ' (' + esc(c.text_consent_source) + ')' : ''}.` : ''}</div>` : ''}</div>
     ${c ? `<div class="field"><label>Notes <span class="hint">(only you see these)</span></label><textarea id="k-nt" rows="3" placeholder="Anything worth remembering about this person…">${esc(c.notes)}</textarea></div>` : ''}
     ${c ? `<div class="field"><label>Status</label><select id="k-st">${['subscribed', 'unsubscribed', 'bounced'].map((s) => `<option ${c.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></div>` : ''}
     ${c ? '<div id="k-act"></div>' : ''}
@@ -1023,8 +1027,12 @@ function editContact(c) {
   $('#k-save', m.el).onclick = guard(async () => {
     const fields = Object.fromEntries($('#k-fl', m.el).value.split('\n').map((l) => l.split(/=(.*)/s).slice(0, 2)).filter(([k, v]) => k?.trim() && v !== undefined).map(([k, v]) => [k.trim().toLowerCase().replace(/\s+/g, '_'), v.trim()]));
     const body = { first_name: $('#k-fn', m.el).value, last_name: $('#k-ln', m.el).value, email: $('#k-em', m.el).value, tags: $('#k-tg', m.el).value, fields, list_ids: $$('#k-ls .on', m.el).map((e) => +e.dataset.id) };
+    body.phone = $('#k-ph', m.el).value;
     if (c) body.notes = $('#k-nt', m.el).value;
-    if (c) { body.status = $('#k-st', m.el).value; await api('/contacts/' + c.id, 'PUT', body); } else await api('/contacts', 'POST', body);
+    if (c) {
+      body.status = $('#k-st', m.el).value; await api('/contacts/' + c.id, 'PUT', body);
+      for (const [id, channel, was] of [['#k-sms', 'sms', c.sms_status], ['#k-wa', 'whatsapp', c.wa_status]]) { const on = $(id, m.el).checked; if (on !== (was === 'subscribed')) await api(`/contacts/${c.id}/text-consent`, 'POST', { channel, on }); }
+    } else await api('/contacts', 'POST', body);
     m.close(); route();
   });
   if (c) {
@@ -1215,6 +1223,7 @@ initInbox({ $, $$, esc, toast, guard, api, modal, main, every, nav: () => navTok
 initCalendar({ $, $$, esc, toast, guard, api, modal, main, go, store, views, nav: () => navToken, switchClient, ws: () => WS, debounce });
 initForms({ $, $$, esc, toast, guard, api, modal, main, go, store, views, nav: () => navToken, cache, debounce, loadRefs });
 initSurveys({ $, $$, esc, toast, guard, api, modal, main, go, views, nav: () => navToken });
+initTexts({ $, $$, esc, toast, guard, api, modal, main, go, views, nav: () => navToken, cache, every });
 tplApi = initTemplates({ $, $$, esc, toast, guard, api, modal, main, go, views, nav: () => navToken, cache, createEditor, debounce, route });
 clApi = initClients({ $, $$, esc, toast, guard, api, modal, main, go, store, views, nav: () => navToken, switchClient, ws: () => WS, applyClients, debounce, colors: CLIENT_COLORS, clients: () => CLIENTS });
 initReports({ $, $$, esc, toast, guard, api, modal, main, store, views, nav: () => navToken, cache, dt, switchClient, route, ws: () => WS, debounce });
@@ -1507,7 +1516,7 @@ views.settings = async (op, id) => {
   -H "Authorization: Bearer YOUR_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{"email":"jane@example.com","first_name":"Jane","tags":["website"],"lists":["Website signups"],"create_lists":true}'</pre>
-          <b>Available:</b> <code>POST /api/v1/contacts</code> (add or update: email, first_name, last_name, tags, fields, lists, create_lists) · <code>GET /api/v1/contacts?email=…</code> · <code>POST /api/v1/contacts/tags</code> (add, remove) · <code>POST /api/v1/unsubscribe</code> · <code>GET /api/v1/lists</code> · <code>GET /api/v1/ping</code> · <code>POST /api/v1/send</code> (one email to one person, see below).<br>
+          <b>Available:</b> <code>POST /api/v1/contacts</code> (add or update: email, first_name, last_name, phone, sms_consent, whatsapp_consent, tags, fields, lists, create_lists) · <code>POST /api/v1/texts</code> (one SMS or WhatsApp: to, body, channel) · <code>GET /api/v1/contacts?email=…</code> · <code>POST /api/v1/contacts/tags</code> (add, remove) · <code>POST /api/v1/unsubscribe</code> · <code>GET /api/v1/lists</code> · <code>GET /api/v1/ping</code> · <code>POST /api/v1/send</code> (one email to one person, see below).<br>
           People who unsubscribed, bounced or were erased cannot be added back. Up to 120 requests a minute per key. Adding a tag or a list can start an automation. In Zapier or Make, use a “Webhooks → POST” step with the same address, header and JSON.</div></details>
         <h3 style="font-size:15px;margin:18px 0 6px">Transactional email <span class="hint">— one email to one person, sent by your own software</span></h3>
         <p class="hint" style="margin-top:-2px">For receipts, password resets and booking confirmations. It has no unsubscribe footer and no tracking, it reaches people who unsubscribed from your newsletters, and it is not added to your contacts. It does not reach addresses that bounced or complained.</p>

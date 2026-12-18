@@ -41,6 +41,7 @@ import { sendingState, isPaused, resumeSending } from './lib/clientguard.js';
 import { scoreSubject, ideasFor, detectGoal, clientInsights, sendCoach, brandName } from './lib/coach.js';
 import * as tfa from './lib/twofactor.js';
 import { atRisk, stoppedBySoft } from './lib/softbounce.js';
+import * as texts from './lib/texts.js';
 import { recentTransactional } from './lib/transactional.js';
 import { archiveSettings, saveArchiveSettings, messageEmail, archivePage, archiveIndex, archiveFeed } from './lib/archive.js';
 import { privacySettings, privacyView, savePrivacy, checkEmail, captchaHtml, captchaOn, captchaToken, verifyCaptcha, recordConsent, recordConfirmation, preferenceLists, savePreferences, exportData, eraseContact } from './lib/privacy.js';
@@ -112,7 +113,8 @@ function importContacts({ csv, listId, newListName, tags }) {
   const iln = col(['last_name', 'lastname', 'lname', 'last', 'surname', 'family_name']);
   const iname = col(['name', 'full_name', 'fullname']);
   const itags = col(['tags', 'tag']);
-  const used = new Set([ie, ifn, iln, iname, itags]);
+  const iphone = col(['phone', 'mobile', 'phone_number', 'phonenumber', 'cell', 'whatsapp', 'telephone']);
+  const used = new Set([ie, ifn, iln, iname, itags, iphone]);
   const res = { added: 0, updated: 0, invalid: 0, duplicates: 0, skippedUnsubscribed: 0, suppressed: 0, blocked: 0, blockedSamples: [], invalidSamples: [] };
   const priv = privacySettings();
   const sup = new Set(all('SELECT email FROM suppressions').map((r) => r.email.toLowerCase()));
@@ -131,6 +133,7 @@ function importContacts({ csv, listId, newListName, tags }) {
       seen.add(email);
       let fn = ifn >= 0 ? (r[ifn] || '').trim() : '', ln = iln >= 0 ? (r[iln] || '').trim() : '';
       if (iname >= 0 && !fn && !ln) { const parts = (r[iname] || '').trim().split(/\s+/); fn = parts.shift() || ''; ln = parts.join(' '); }
+      const phone = iphone >= 0 ? texts.normalizePhone(r[iphone], texts.textSettings().country) : '';          // a number only; being on the list does not mean they agreed to texts
       const fields = {};
       if (header) header.forEach((h, i) => { if (!used.has(i) && h && (r[i] || '').trim()) fields[h] = r[i].trim(); });
       const rowTags = [tags, itags >= 0 ? r[itags] : ''].filter(Boolean).join(',').split(/[,;|]/).map((t) => t.trim()).filter(Boolean);
@@ -142,11 +145,13 @@ function importContacts({ csv, listId, newListName, tags }) {
         const mt = [...new Set([...(ex.tags || '').split(',').map((t) => t.trim()).filter(Boolean), ...rowTags])].join(',');
         { const had = new Set(tagList(ex.tags).map((t) => t.toLowerCase())); for (const t of rowTags) if (!had.has(t.toLowerCase())) tagEvents.push([ex.id, t]); }
         run('UPDATE contacts SET first_name=?, last_name=?, fields=?, tags=? WHERE id=?', fn || ex.first_name, ln || ex.last_name, JSON.stringify(mf), mt, cid);
+        if (phone && !ex.phone) run('UPDATE contacts SET phone=? WHERE id=?', phone, cid);
         res.updated++;
         if (ex.status !== 'subscribed') { res.skippedUnsubscribed++; continue; }
       } else {
         cid = Number(run('INSERT INTO contacts(email,first_name,last_name,fields,tags,created_at) VALUES(?,?,?,?,?,?)',
           email, fn, ln, JSON.stringify(fields), [...new Set(rowTags)].join(','), now()).lastInsertRowid);
+        if (phone) run('UPDATE contacts SET phone=? WHERE id=?', phone, cid);
         res.added++;
         for (const t of new Set(rowTags)) tagEvents.push([cid, t]);
       }
@@ -426,12 +431,14 @@ route('GET', '/api/contacts', ({ query }) => {
     ORDER BY ${byScore ? "(MIN(10,(SELECT COUNT(DISTINCT message_id) FROM events WHERE contact_id=c.id AND type='open' AND created_at>=?)) + 3*MIN(10,(SELECT COUNT(DISTINCT message_id) FROM events WHERE contact_id=c.id AND type='click' AND created_at>=?))) DESC, c.id DESC" : (CONTACT_SORTS[query.sort] || 'c.id DESC')} LIMIT ? OFFSET ?`, ...p, ...(byScore ? [since, since] : []), limit, offset);
   return { total, rows: rows.map((r) => ({ ...r, fields: safeJson(r.fields, {}), list_ids: r.list_ids ? r.list_ids.split(',').map(Number) : [], score: engagement(r.id).score })) };
 });
+const cleanPhone = (v) => { const s = String(v ?? '').trim(); if (!s) return ''; const p = texts.normalizePhone(s, texts.textSettings().country); need(p, 'That phone number does not look right. Write it with the country code, like +2348012345678.'); return p; };
 route('POST', '/api/contacts', ({ body }) => {
   const email = (body.email || '').trim().toLowerCase();
   need(isEmail(email), 'That email address does not look valid.');
   if (get('SELECT 1 x FROM contacts WHERE email=?', email)) { const e = new Error('That contact already exists.'); e.status = 409; throw e; }
-  const id = Number(run('INSERT INTO contacts(email,first_name,last_name,fields,tags,created_at) VALUES(?,?,?,?,?,?)',
-    email, body.first_name || '', body.last_name || '', JSON.stringify(body.fields || {}), body.tags || '', now()).lastInsertRowid);
+  const phone = cleanPhone(body.phone);
+  const id = Number(run('INSERT INTO contacts(email,first_name,last_name,fields,tags,phone,created_at) VALUES(?,?,?,?,?,?,?)',
+    email, body.first_name || '', body.last_name || '', JSON.stringify(body.fields || {}), body.tags || '', phone, now()).lastInsertRowid);
   for (const l of body.list_ids || []) run('INSERT OR IGNORE INTO list_members VALUES(?,?)', l, id);
   for (const l of body.list_ids || []) enrollInAutomations(l, [id]);
   for (const t of tagList(body.tags)) { emit('tag_added', { contact_id: id, tag: t }); fireTrigger('tag_added', id, { tag: t }); }
@@ -444,6 +451,7 @@ route('PUT', '/api/contacts/:id', ({ params, body }) => {
     body.first_name ?? cur.first_name, body.last_name ?? cur.last_name, JSON.stringify(body.fields ?? safeJson(cur.fields, {})), body.tags ?? cur.tags, body.status ?? cur.status, params.id);
   { const had = new Set(tagList(cur.tags).map((t) => t.toLowerCase())); for (const t of tagList(body.tags ?? cur.tags)) if (!had.has(t.toLowerCase())) { emit('tag_added', { contact_id: Number(params.id), tag: t }); fireTrigger('tag_added', Number(params.id), { tag: t }); } }
   if (body.notes !== undefined) run('UPDATE contacts SET notes=? WHERE id=?', String(body.notes).slice(0, 5000), params.id);
+  if (body.phone !== undefined) { const p = cleanPhone(body.phone); if (p !== (cur.phone || '')) { run("UPDATE contacts SET phone=?, sms_status=CASE WHEN ?='' THEN 'none' ELSE sms_status END, wa_status=CASE WHEN ?='' THEN 'none' ELSE wa_status END WHERE id=?", p, p, p, params.id); } }
   if (body.status && body.status !== cur.status) { if (body.status === 'subscribed') unsuppress(cur.email); else suppress(cur.email, body.status === 'bounced' ? 'bounce' : 'unsubscribe'); }
   if (body.list_ids) {
     const before = new Set(all('SELECT list_id FROM list_members WHERE contact_id=?', params.id).map((r) => r.list_id));
@@ -478,6 +486,7 @@ route('GET', '/api/contacts/:id/export', ({ params }) => {
   const data = {
     exported_at: new Date().toISOString(),
     contact: { email: c.email, first_name: c.first_name, last_name: c.last_name, status: c.status, tags: tagList(c.tags), fields: safeJson(c.fields, {}), notes: c.notes || '', source: c.source || '', added_at: new Date(c.created_at).toISOString() },
+    texts: { phone: c.phone || null, sms: c.sms_status || 'none', whatsapp: c.wa_status || 'none', agreed_at: c.text_consent_at ? new Date(c.text_consent_at).toISOString() : null, agreed_how: c.text_consent_source || null, received: all('SELECT channel, sent_at, body FROM text_messages WHERE contact_id=? ORDER BY id', c.id).map((m) => ({ channel: m.channel, sent: m.sent_at ? new Date(m.sent_at).toISOString() : null, message: m.body })) },
     lists: all('SELECT l.name FROM list_members lm JOIN lists l ON l.id=lm.list_id WHERE lm.contact_id=?', c.id).map((r) => r.name),
     emails_received: all(`SELECT m.status, m.sent_at, k.name campaign, k.subject, a.name automation FROM messages m LEFT JOIN campaigns k ON k.id=m.campaign_id LEFT JOIN automations a ON a.id=m.automation_id WHERE m.contact_id=? ORDER BY m.id`, c.id).map((r) => ({ ...r, sent_at: r.sent_at ? new Date(r.sent_at).toISOString() : null })),
     activity: all(`SELECT e.type, e.created_at, l.url FROM events e LEFT JOIN links l ON l.id=e.link_id WHERE e.contact_id=? ORDER BY e.id`, c.id).map((r) => ({ type: r.type, at: new Date(r.created_at).toISOString(), link: r.url || undefined })),
@@ -1719,6 +1728,37 @@ route('GET', '/api/transactional', () => recentTransactional());
 route('GET', '/api/mcp', () => ({ script: path.join(path.dirname(fileURLToPath(import.meta.url)), 'mcp', 'mailpilot-mcp.mjs'), url: baseUrl() }));
 route('GET', '/api/webhooks', () => ({ base: baseUrl(), secret: webhookSecret() }));
 
+// ---------- text messages: SMS and WhatsApp ----------
+const textErr = (e) => { throw Object.assign(new Error(e.message), { status: e.status || 400 }); };
+const textHook = () => `${baseUrl().replace(/\/$/, '')}/webhook/${webhookSecret()}/twilio`;
+route('GET', '/api/texts/settings', () => ({ ...texts.textSettingsView(), webhook: textHook(), ready: { sms: texts.channelReady('sms'), whatsapp: texts.channelReady('whatsapp') } }));
+route('PUT', '/api/texts/settings', ({ body }) => { try { texts.saveTextSettings(body); } catch (e) { textErr(e); } webhookSecret(); return { ...texts.textSettingsView(), webhook: textHook(), ready: { sms: texts.channelReady('sms'), whatsapp: texts.channelReady('whatsapp') } }; });
+route('POST', '/api/texts/test', async ({ body }) => { try { return await texts.sendSingle({ to: body.to, body: body.body || 'Test message from MailPilot.', channel: body.channel === 'whatsapp' ? 'whatsapp' : 'sms', baseUrl: baseUrl(), secret: getSetting('webhook_secret') }); } catch (e) { textErr(e); } });
+route('POST', '/api/texts/preview', ({ body }) => {                                        // what one person will get, and how many messages it is billed as
+  const c = { ...SAMPLE_CONTACT, phone: '+2348012345678' }, channel = body.channel === 'whatsapp' ? 'whatsapp' : 'sms';
+  const text = texts.renderText(body.body || '', c, channel);
+  return { text, ...texts.textParts(text) };
+});
+route('POST', '/api/texts/audience', ({ body }) => {
+  const channel = body.channel === 'whatsapp' ? 'whatsapp' : 'sms', rows = resolveAudience(body.audience || {});
+  const { people, why } = texts.eligible(rows, channel);
+  return { count: people.length, of: rows.length, why, why_text: texts.whyText(why), sample: people.slice(0, 5).map((p) => p.first_name || p.email) };
+});
+route('GET', '/api/texts/campaigns', () => all('SELECT * FROM text_campaigns ORDER BY id DESC').map(texts.campaignOut));
+route('GET', '/api/texts/campaigns/:id', ({ params }) => ({ ...texts.campaignOut(need(get('SELECT * FROM text_campaigns WHERE id=?', params.id), 'Not found')), recent: texts.recentMessages(Number(params.id)) }));
+route('POST', '/api/texts/campaigns', ({ body }) => { try { return { id: texts.saveCampaign(null, body) }; } catch (e) { textErr(e); } });
+route('PUT', '/api/texts/campaigns/:id', ({ params, body }) => { try { return { id: texts.saveCampaign(Number(params.id), body) }; } catch (e) { textErr(e); } });
+route('DELETE', '/api/texts/campaigns/:id', ({ params }) => { const c = need(get('SELECT * FROM text_campaigns WHERE id=?', params.id), 'Not found'); need(c.status !== 'sending', 'Cancel the campaign before deleting it.'); run('DELETE FROM text_messages WHERE campaign_id=?', c.id); run('DELETE FROM text_campaigns WHERE id=?', c.id); return { ok: true }; });
+route('POST', '/api/texts/campaigns/:id/send', ({ params, body }) => { try { return texts.startCampaign(Number(params.id), resolveAudience, { scheduleAt: Number(body.schedule_at) || null }); } catch (e) { textErr(e); } });
+route('POST', '/api/texts/campaigns/:id/cancel', ({ params }) => {
+  const c = need(get('SELECT * FROM text_campaigns WHERE id=?', params.id), 'Not found');
+  need(['sending', 'scheduled'].includes(c.status), 'Only a campaign that is sending or scheduled can be cancelled.');
+  run("UPDATE text_messages SET status='skipped', error='Cancelled' WHERE campaign_id=? AND status='queued'", c.id);
+  run("UPDATE text_campaigns SET status='cancelled', scheduled_at=NULL WHERE id=?", c.id);
+  return { ok: true };
+});
+route('POST', '/api/contacts/:id/text-consent', ({ params, body }) => { try { texts.setConsent(Number(params.id), body.channel === 'whatsapp' ? 'whatsapp' : 'sms', !!body.on, 'added by the team'); } catch (e) { textErr(e); } return { ok: true }; });
+
 function unsubscribeEmail(email, reason) {
   emit('unsub', { email, source: 'provider' });
   run("UPDATE contacts SET status='unsubscribed' WHERE email=? AND status='subscribed'", email);
@@ -1733,11 +1773,11 @@ function handleProviderEvent(kind, email, token, hard = true) {
 }
 
 async function handleWebhook(req, res, url) {
-  const m = url.pathname.match(/^\/webhook\/((?:w\d+x)?[a-f0-9]+)\/(sendgrid|mailgun|ses|zeptomail|brevo)$/);
+  const m = url.pathname.match(/^\/webhook\/((?:w\d+x)?[a-f0-9]+)\/(sendgrid|mailgun|ses|zeptomail|brevo|twilio)$/);
   if (!m) return false;
   if (m[1] !== webhookSecret() || req.method !== 'POST') { send(res, 403, { error: 'Forbidden' }); return true; }
   let payload;
-  try { payload = JSON.parse(await readBody(req)); } catch { send(res, 400, { error: 'Bad JSON' }); return true; }
+  try { const raw = await readBody(req); payload = m[2] === 'twilio' ? Object.fromEntries(new URLSearchParams(raw)) : JSON.parse(raw); } catch { send(res, 400, { error: 'Bad JSON' }); return true; }
   try {
     if (m[2] === 'sendgrid') {
       for (const e of Array.isArray(payload) ? payload : [payload]) {
@@ -1746,6 +1786,10 @@ async function handleWebhook(req, res, url) {
         else if (e.event === 'spamreport') handleProviderEvent('complaint', e.email, e.token);
         else if (e.event === 'unsubscribe' || e.event === 'group_unsubscribe') handleProviderEvent('unsub', e.email);
       }
+    } else if (m[2] === 'twilio') {
+      // Twilio: a reply from a phone (From + Body, SmsStatus=received) or a delivery report (MessageSid + MessageStatus). The secret in the address is what proves it is Twilio.
+      if (payload.MessageStatus && !(payload.SmsStatus === 'received')) texts.handleStatus(payload.MessageSid, payload.MessageStatus, payload.ErrorCode);
+      else if (payload.From) texts.handleReply(payload.From, payload.Body);
     } else if (m[2] === 'brevo') {
       // Brevo: one event per request, or a list: { event: 'hard_bounce' | 'blocked' | 'invalid_email' | 'spam' | 'unsubscribed' | …, email, tags: ['mp-<token>'] }
       for (const e of [].concat(Array.isArray(payload) ? payload : payload.events || payload)) {

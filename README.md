@@ -390,6 +390,18 @@ A three-pane mailbox: **folders** (with unread counts) on the left, the **messag
 - Automations: welcome/drip series triggered when a contact joins a list
 - Inbox (IMAP) with reply, quick one-off emails, Test Outbox
 
+## Text messages (SMS and WhatsApp)
+The **Texts** page sends SMS and WhatsApp campaigns next to your email. It is built around consent, because texts are far more intrusive than email and the rules are stricter:
+- **A separate yes.** Agreeing to emails is not agreeing to texts. A contact is texted only if they have a phone number **and** are marked as having agreed to that channel (the two tick boxes in their profile, or `sms_consent` / `whatsapp_consent` in the API). The date and where it came from are kept as proof and appear in their data export.
+- **STOP works.** Every marketing text gets "Reply STOP to opt out" added if you did not write it. A reply of STOP switches that channel off for that number, and only the person can switch it back on by replying START. The team cannot override a STOP. A number the provider reports as invalid is not tried again.
+- **Calm hours.** Marketing texts go out only between the hours you set (default 8:00 to 21:00, in the server's time) and at the speed you set; the rest wait. A single text you send yourself (a code or a reminder) is not held.
+- **See the cost first.** The editor shows how many messages each person's text is billed as (160 plain characters, 70 with an emoji) and exactly who is left out and why (no number, never agreed, replied STOP).
+- **Providers.** Setup supports **Twilio** (SMS and WhatsApp) and **Termii** (SMS), and a **test mode** that only records what would be sent. Keys are stored sealed and are never shown again; operators can send texts but cannot see or change the keys. WhatsApp campaigns use a template you approved in Twilio (paste its Content SID); plain text works only inside the 24-hour window after the person wrote to you.
+- **Replies and delivery reports.** In Twilio, point both "when a message comes in" and "status callback" at the address shown in Setup. That is how STOP and "delivered" reach MailPilot.
+- **Phone numbers** can be imported (a `phone`, `mobile` or `whatsapp` column) but an import never marks anyone as agreed. People who are unsubscribed from email, or on the do-not-email list, are not texted.
+- **From other tools:** `POST /api/v1/texts` with `{to, body, channel}` sends one text; `POST /api/v1/contacts` accepts `phone`, `sms_consent`, `whatsapp_consent` and `consent_source`.
+Make sure you have permission to text your audience and follow the rules where they live (for example the TCPA in the US, NDPR in Nigeria, and registered sender IDs where a country requires one).
+
 ## Richer segments
 In the segment editor (Contacts → Segments) every rule has a **NOT** box that turns it upside down, and **＋ Add group** makes a group with its own ALL / ANY, so you can say *in Nigeria AND (opened in the last 30 days OR has the tag vip)*. Groups nest up to 4 levels, 60 rules in all. Extra rules: **email domain** (and its sub-domains), **country** and **city** of the last open, **sent at least / at most N emails**, **added before / on or after a date**, **signed up through a form**, and **had a soft bounce in the last N days**. **Field** rules now offer: equals, does not equal, contains, does not contain, starts with, ends with, is one of (a, b, c), is empty, is filled in, is more than / at least / less than / at most (numbers), and is a date before / on or after (YYYY-MM-DD). The count and a few example addresses update as you type. Segments saved before this keep working unchanged.
 
