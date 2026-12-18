@@ -10,6 +10,22 @@ export function initContacts(h) {
 
   const ask = createAsk({ modal, esc, $ }), menu = createMenu();
 
+  // Choose whether people on a list can pick it on the page their unsubscribe link opens, so they can leave one list without leaving everything.
+  function prefModal(l) {
+    const m = modal(`<h2>Preference centre: ${esc(l.name)}</h2>
+      <p class="hint">When this is on, people on the list see it on the page their unsubscribe link opens, and can <b>keep it or leave it</b> without leaving your other emails. That means fewer people unsubscribing from everything.</p>
+      <label class="mx-opt"><input type="checkbox" id="pf-on" ${l.public ? 'checked' : ''}> <span>Let people choose to stay on this list or leave it</span></label>
+      <div class="field"><label>The name they see <span class="hint">(leave empty to use “${esc(l.name)}”)</span></label><input id="pf-name" maxlength="80" value="${esc(l.public_name || '')}" placeholder="e.g. Our weekly newsletter"></div>
+      <div class="field"><label>One line about it <span class="hint">(optional)</span></label><input id="pf-about" maxlength="300" value="${esc(l.public_about || '')}" placeholder="e.g. The best stories of the week, every Friday"></div>
+      <p class="hint">${l.optouts ? `<b>${l.optouts}</b> ${l.optouts === 1 ? 'person has' : 'people have'} left this list through the preference centre. They stay in your contacts but are not emailed through this list.` : 'Nobody has left this list through the preference centre yet.'}</p>
+      <div class="row"><button class="primary" id="pf-save">Save</button><button id="pf-x">Cancel</button></div>`);
+    $('#pf-x', m.el).onclick = m.close;
+    $('#pf-save', m.el).onclick = guard(async () => {
+      await api('/lists/' + l.id, 'PUT', { public: $('#pf-on', m.el).checked, public_name: $('#pf-name', m.el).value, public_about: $('#pf-about', m.el).value });
+      m.close(); toast('Saved'); await loadRefs(); await load();
+    });
+  }
+
   views.contacts = async () => {
     const st = { q: '', list: '', status: '', tag: '', country: '', sort: store.get('ctSort', ''), page: 1, size: SIZES.includes(store.get('ctSize', 50)) ? store.get('ctSize', 50) : 50, all: false };
     const sel = new Set();
@@ -56,8 +72,9 @@ export function initContacts(h) {
       if (st.status) parts.push(`<b>${esc(st.status)}</b> only`);
       if (st.country) parts.push(`the country <b>${esc(cname(st.country))}</b>`);
       $('#ct-head').innerHTML = parts.length
-        ? `<div class="att-row"><div>Showing <b>${num(total)}</b> ${total === 1 ? 'contact' : 'contacts'} in ${parts.join(', ')}.</div><div class="row">${l ? '<button class="small" id="hd-rename">✏ Rename list</button>' : ''}<button class="small" id="c-clear">Show everyone</button></div></div>` : '';
+        ? `<div class="att-row"><div>Showing <b>${num(total)}</b> ${total === 1 ? 'contact' : 'contacts'} in ${parts.join(', ')}.</div><div class="row">${l ? `<button class="small" id="hd-rename">✏ Rename list</button><button class="small" id="hd-pref" title="Let people choose to stay on this list or leave it, without leaving everything">🔔 Preference centre${l.public ? ' · on' : ''}</button>` : ''}<button class="small" id="c-clear">Show everyone</button></div></div>` : '';
       $('#hd-rename')?.addEventListener('click', () => rename(l.id));
+      $('#hd-pref')?.addEventListener('click', () => prefModal(l));
       $('#c-clear')?.addEventListener('click', () => { Object.assign(st, { list: '', tag: '', q: '', status: '', country: '', page: 1 }); $('#c-q').value = ''; $('#c-st').value = ''; $('#c-country').value = ''; clearSel(); load(); });
     }
 

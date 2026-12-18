@@ -9,7 +9,7 @@ export function initSettings(h) {
     ['data', '🌍', 'Data & privacy', 'Locations, tracking and your data'], ['hosting', '☁️', 'Hosting & backup', 'Going online and backups'], ['help', '❓', 'Help & about', 'Shortcuts, tour and diagnostics']];
   // which group each card belongs to, and the order inside the page
   const PLACE = [['Compliance & tracking', 'general'], ['Email header & footer', 'general'], ['Notifications', 'general'], ['Appearance', 'general'], ['Sending accounts', 'sending'], ['Campaign defaults', 'sending'], ['Copy to the client (Bcc)', 'sending'], ['Bounce & complaint webhooks', 'sending'],
-    ['Security', 'security'], ['Sign in with Google', 'security'], ['Connect other tools', 'connect'], ['Privacy & tracking', 'data'], ['Locations', 'data'], ['Go online (hosting)', 'hosting'], ['Run in the background (Windows)', 'hosting'],
+    ['Security', 'security'], ['Sign in with Google', 'security'], ['Operators (limited access)', 'security'], ['Activity log', 'security'], ['Connect other tools', 'connect'], ['Privacy & tracking', 'data'], ['Signup protection and privacy', 'data'], ['Locations', 'data'], ['Go online (hosting)', 'hosting'], ['Run in the background (Windows)', 'hosting'],
     ['Help & shortcuts', 'help'], ['About & diagnostics', 'help']];
   const catOf = (title) => PLACE.find((p) => p[0] === title)?.[1] || 'general';
   const rank = (title) => { const i = PLACE.findIndex((p) => p[0] === title); return i < 0 ? 999 : i; };
@@ -166,7 +166,7 @@ export function initSettings(h) {
     return el;
   }
   function privacyCard() {
-    return card('Privacy & tracking', `<ul class="hint" style="line-height:1.7;margin-top:-4px"><li><b>IP addresses are never stored.</b> When a country or city is worked out from an open or click, the address is used for that moment and thrown away.</li>
+    return card('Privacy & tracking', `<ul class="hint" style="line-height:1.7;margin-top:-4px"><li><b>IP addresses are not stored</b> when people open or click. A country or city is worked out from the address at that moment and the address is thrown away. The one exception is a signup form: if you switch on <i>Keep the network address of each signup</i> under <a href="#" data-goset="data">Signup protection and privacy</a>, it is kept as proof of consent. It is off unless you turn it on.</li>
       <li><b>Open and click tracking</b> is chosen per campaign, and its starting point is in <a href="#" data-goset="sending">Campaign defaults</a>.</li>
       <li><b>Unsubscribe and bounces</b> are always honoured: contacts on the suppression list are skipped by every campaign, import and form (see <a href="#/deliverability/suppressed">Deliverability</a>).</li>
       <li><b>Passwords</b> for your sending accounts are encrypted on disk. See <a href="#" data-goset="hosting">Hosting &amp; backup</a>.</li>

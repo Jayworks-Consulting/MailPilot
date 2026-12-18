@@ -43,7 +43,7 @@ Follow **HOSTING.md** (Render is the simplest). In short: put the code in a priv
 | Reports, the inbox, the deliverability page | Change hosting, API keys, webhooks or location data |
 | Pick a sending account for a campaign | Add, rename, archive or delete clients |
 
-Operators can see every client in that copy of MailPilot. If a client must stay private, run them in a separate copy.
+By default operators can open every client. To limit them, go to **Settings → Security & access → Operators → Which clients can each operator open?** and tick only the clients they should work on (per Google email, per `@domain`, or for the shared password). They then see only those clients, and anything else is refused. Signup rules, the robot check and the data settings stay with the admin; operators can read them but not change them. In emails you can link to a person's choices page with `{{preferences_url}}`.
 
 ---
 

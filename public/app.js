@@ -38,6 +38,13 @@ async function api(path, method = 'GET', body) {
   const r = await fetch('/api' + path, { method, headers: { 'X-Workspace': WS, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
   const j = await r.json().catch(() => ({}));
   if (r.status === 400 && /no longer exists/.test(j.error || '')) { setWs(1); history.replaceState(null, '', '#/'); location.reload(); throw new Error(j.error); }
+  if (r.status === 403 && /do not have access to that client/.test(j.error || '')) {         // the client this tab remembered is no longer theirs: move to one they can open (once, so it cannot loop)
+    let tried = 0; try { tried = Number(sessionStorage.getItem('mp_recover') || 0); } catch {}
+    if (Date.now() - tried > 15000) {
+      try { sessionStorage.setItem('mp_recover', String(Date.now())); const l = await (await fetch('/api/workspaces')).json(); if (l.current) setWs(l.current); } catch {}
+      history.replaceState(null, '', '#/'); location.reload(); throw new Error(j.error);
+    }
+  }
   if (r.status === 401 && j.login) { location.href = '/login'; throw new Error('Please sign in.'); }
   if (r.status === 404 && j.error === 'Not found' && path.split('/').length > 1) throw new Error('MailPilot is still running an older version. Restart it (run stop-mailpilot.bat, then start.bat) and try again.');
   if (!r.ok) throw new Error(j.error || 'Something went wrong');
@@ -971,7 +978,7 @@ async function segmentModal(seg) {
 }
 
 function editContact(c) {
-  const m = modal(`<h2>${c ? esc(c.email) : 'Add contact'}</h2>${c && c.country ? `<div class="hint" style="margin:-6px 0 8px">📍 ${esc([c.city, c.region, c.country].filter(Boolean).join(', '))} <span class="hint">(where they last opened an email)</span></div>` : ''}${c && c.origin ? `<div class="hint" style="margin:-6px 0 8px">🔗 Signed up from <b>${esc(c.origin)}</b></div>` : ''}${c ? '<div id="k-prof" class="hint" style="margin:-6px 0 12px">Loading…</div>' : ''}<div class="two"><div class="field"><label>First name</label><input id="k-fn" value="${esc(c?.first_name)}"></div><div class="field"><label>Last name</label><input id="k-ln" value="${esc(c?.last_name)}"></div></div>
+  const m = modal(`<h2>${c ? esc(c.email) : 'Add contact'}</h2>${c && c.country ? `<div class="hint" style="margin:-6px 0 8px">📍 ${esc([c.city, c.region, c.country].filter(Boolean).join(', '))} <span class="hint">(where they last opened an email)</span></div>` : ''}${c && c.origin ? `<div class="hint" style="margin:-6px 0 8px">🔗 Signed up from <b>${esc(c.origin)}</b></div>` : ''}${c && c.consent_at ? `<div class="hint" style="margin:-6px 0 8px">✅ Agreed ${esc(new Date(c.consent_at).toLocaleString())}${c.consent_ip ? ' from ' + esc(c.consent_ip) : ''}${c.confirmed_at ? ' · confirmed ' + esc(new Date(c.confirmed_at).toLocaleString()) : ''}</div>` : ''}${c ? '<div id="k-prof" class="hint" style="margin:-6px 0 12px">Loading…</div>' : ''}<div class="two"><div class="field"><label>First name</label><input id="k-fn" value="${esc(c?.first_name)}"></div><div class="field"><label>Last name</label><input id="k-ln" value="${esc(c?.last_name)}"></div></div>
     <div class="field"><label>Email</label><input id="k-em" value="${esc(c?.email)}" ${c ? 'disabled' : ''}></div><div class="field"><label>Tags <span class="hint">(comma-separated)</span></label><input id="k-tg" value="${esc(c?.tags)}"></div>
     <div class="field"><label>Extra fields <span class="hint">(one per line as <code>company=Acme</code> — use as {{company}})</span></label><textarea id="k-fl" rows="3">${esc(Object.entries(c?.fields || {}).map(([k, v]) => `${k}=${v}`).join('\n'))}</textarea></div>
     <div class="field"><label>Lists</label><div class="chips" id="k-ls">${cache.lists.map((l) => `<span class="chip ${c?.list_ids?.includes(l.id) ? 'on' : ''}" data-id="${l.id}">${esc(l.name)}</span>`).join('') || '<span class="hint">No lists</span>'}</div></div>
@@ -1017,7 +1024,7 @@ function importModal() {
   $('#i-file', m.el).onchange = async (e) => { const f = e.target.files[0]; if (f) $('#i-csv', m.el).value = await f.text(); };
   $('#i-go', m.el).onclick = guard(async () => {
     const r = await api('/contacts/import', 'POST', { csv: $('#i-csv', m.el).value, listId: $('#i-list', m.el).value || null, newListName: $('#i-new', m.el).value, tags: $('#i-tags', m.el).value });
-    $('#i-res', m.el).innerHTML = `<div class="card" style="margin-top:14px">✅ <b>${r.added}</b> added to <b>${esc((CLIENTS.find((c) => String(c.id) === WS) || {}).name || 'this client')}</b> ·<b>${r.updated}</b> updated · ${r.duplicates} duplicates in file · <b>${r.invalid}</b> invalid${r.invalidSamples.length ? ` (${r.invalidSamples.map(esc).join(', ')})` : ''}${r.skippedUnsubscribed ? ` · ${r.skippedUnsubscribed} previously unsubscribed (kept unsubscribed)` : ''}${r.suppressed ? ` · ${r.suppressed} on your suppression list (skipped)` : ''}</div>`;
+    $('#i-res', m.el).innerHTML = `<div class="card" style="margin-top:14px">✅ <b>${r.added}</b> added to <b>${esc((CLIENTS.find((c) => String(c.id) === WS) || {}).name || 'this client')}</b> ·<b>${r.updated}</b> updated · ${r.duplicates} duplicates in file · <b>${r.invalid}</b> invalid${r.invalidSamples.length ? ` (${r.invalidSamples.map(esc).join(', ')})` : ''}${r.skippedUnsubscribed ? ` · ${r.skippedUnsubscribed} previously unsubscribed (kept unsubscribed)` : ''}${r.suppressed ? ` · ${r.suppressed} on your suppression list (skipped)` : ''}${r.blocked ? ` · ${r.blocked} skipped by your signup rules (throw-away or blocked email domains${r.blockedSamples?.length ? ': ' + r.blockedSamples.map(esc).join(', ') : ''})` : ''}</div>`;
     $('#i-go', m.el).textContent = 'Import more'; setTimeout(() => route(), 50);
   });
 }
@@ -1284,12 +1291,28 @@ views.settings = async (op, id) => {
       ${o.password_possible ? (o.password_env ? '<p class="hint">The operator password is set by <code>MAILPILOT_OPERATOR_PASSWORD</code> on the server. Change it there.</p>' : `<div class="field"><label>Operator password ${o.password_set ? '<span class="hint">(on: type a new one to change it)</span>' : '<span class="hint">(10+ characters, different from your admin password)</span>'}</label><input type="password" id="op-pw" autocomplete="new-password"></div>
         <div class="row"><button class="primary" id="op-save">${o.password_set ? 'Change operator password' : 'Turn on operator password'}</button>${o.password_set ? '<button class="danger" id="op-off">Turn off</button>' : ''}</div>`) : ''}
       ${g.enabled ? `<div class="field"><label>Google operators <span class="hint">(people from the sign-in list above who get limited access: one email, or <code>@company.com</code>, per line)</span></label><textarea id="op-g" rows="3" ${o.google_env ? 'readonly' : ''}>${esc(o.google)}</textarea></div>${o.google_env ? '<p class="hint">Set by <code>MAILPILOT_GOOGLE_OPERATORS</code> on the server.</p>' : '<div class="row"><button id="op-gsave">Save operators</button></div>'}` : ''}
-      <p class="hint">Operators see every client. Share the operator password only with people you trust with your clients' contact lists. Anyone changed here is signed out and signs in again with their new access.</p>`;
+      ${(o.password_set || o.google) && sec.clients.length > 1 ? `<h3 style="margin:16px 0 4px;font-size:15px">Which clients can each operator open?</h3>
+        <p class="hint" style="margin:0 0 8px">Tick the clients each one may work on. They will not see the others anywhere: not in the client list, reports or calendar.</p>
+        <div id="op-acc">${[...(o.password_set ? [['', 'The shared operator password', o.access.password]] : []), ...String(o.google || '').split('\n').map((x) => x.trim()).filter(Boolean).map((p) => [p.toLowerCase(), p, (o.access.people || {})[p.toLowerCase()]])].map(([key, label, ids], n) => `<div class="card" style="margin:6px 0" data-acc="${esc(key)}"><div class="row between"><b>${esc(label)}</b><label style="margin:0"><input type="checkbox" data-all ${Array.isArray(ids) ? '' : 'checked'}> All clients</label></div>
+          <div class="chips" style="margin-top:6px">${sec.clients.map((c) => `<label class="chip ${Array.isArray(ids) && ids.includes(c.id) ? 'on' : ''}" style="${Array.isArray(ids) ? '' : 'opacity:.45'}"><input type="checkbox" data-cl="${c.id}" ${Array.isArray(ids) && ids.includes(c.id) ? 'checked' : ''} ${Array.isArray(ids) ? '' : 'disabled'} style="margin-right:4px"> ${esc(c.name)}</label>`).join('')}</div></div>`).join('')}</div>
+        <div class="row"><button id="op-asave">Save client access</button></div>` : ''}
+      <p class="hint">Share the operator password only with people you trust with your clients' contact lists. Anyone changed here is signed out and signs in again with their new access.</p>`;
     $('#main').append(el); addPasswordToggles(el);
     const save = guard(async (payload) => { await api('/security/operators', 'POST', payload); toast('Saved'); route(); });
     $('#op-save', el)?.addEventListener('click', () => { const pw = $('#op-pw', el).value; if (!pw) return toast('Type the operator password first.'); save({ password: pw }); });
     $('#op-off', el)?.addEventListener('click', () => { if (confirm('Turn off the operator password? Operators using it will be signed out.')) save({ remove_password: true }); });
     $('#op-gsave', el)?.addEventListener('click', () => save({ google: $('#op-g', el).value }));
+    $('#op-acc', el)?.addEventListener('change', (e) => {                                   // "All clients" greys the ticks out; ticking a client switches it on
+      const card = e.target.closest('[data-acc]'); if (!card) return;
+      const all = $('[data-all]', card).checked;
+      $$('[data-cl]', card).forEach((b) => { b.disabled = all; b.closest('label').style.opacity = all ? '.45' : ''; b.closest('label').classList.toggle('on', !all && b.checked); });
+    });
+    $('#op-asave', el)?.addEventListener('click', () => {
+      const pick = (card) => ($('[data-all]', card).checked ? null : $$('[data-cl]', card).filter((b) => b.checked).map((b) => Number(b.dataset.cl)));
+      const access = { password: null, people: {} };
+      $$('[data-acc]', el).forEach((card) => { if (card.dataset.acc === '') access.password = pick(card); else access.people[card.dataset.acc] = pick(card); });
+      save({ access });
+    });
   }).catch(() => {});
 
   api('/activity').then((first) => {
@@ -1306,6 +1329,36 @@ views.settings = async (op, id) => {
     };
     $('#ac-c', el).onchange = guard(async () => { const r = await api(`/activity?client=${$('#ac-c', el).value}`); rows = r.rows; lastBatch = r.rows.length; draw(); });
     draw();
+  }).catch(() => {});
+
+  api('/security').then((sec) => {                                                          // signup protection and privacy: the admin's, so operators do not see it
+    if (sec.role === 'operator') return;
+    return api('/privacy').then((p) => {
+      const el = document.createElement('div'); el.className = 'card';
+      const c = p.captcha, chk = (id, on, label, hint = '') => `<label class="mx-opt"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}> <span>${label}${hint ? ` <span class="hint">${hint}</span>` : ''}</span></label>`;
+      el.innerHTML = `<h2>Signup protection and privacy</h2>
+        <p>Keep your lists clean, keep a record that people agreed, and let them look after their own data. These rules apply to this client's signup forms, imports and API.</p>
+        <h3 style="margin:14px 0 6px;font-size:15px">Who can sign up</h3>
+        ${chk('pv-disp', p.block_disposable, 'Refuse throw-away email addresses', '(services like Mailinator or Guerrilla Mail, which people use to avoid giving a real address)')}
+        <div class="two"><div class="field"><label>Never accept these email domains <span class="hint">(one per line)</span></label><textarea id="pv-block" rows="3" placeholder="competitor.com">${esc(p.domain_block.join('\n'))}</textarea></div>
+        <div class="field"><label>Only accept these email domains <span class="hint">(one per line; leave empty to accept anyone)</span></label><textarea id="pv-allow" rows="3" placeholder="yourcompany.com">${esc(p.domain_allow.join('\n'))}</textarea></div></div>
+        <h3 style="margin:14px 0 6px;font-size:15px">“I am not a robot” check <span class="hint" style="font-weight:400">(optional)</span></h3>
+        <div class="row" style="gap:8px;flex-wrap:wrap"><select id="pv-cap" style="width:auto"><option value="">Off</option><option value="turnstile" ${c.provider === 'turnstile' ? 'selected' : ''}>Cloudflare Turnstile</option><option value="hcaptcha" ${c.provider === 'hcaptcha' ? 'selected' : ''}>hCaptcha</option></select>
+          <input id="pv-site" placeholder="Site key" value="${esc(c.site_key)}" style="flex:1;min-width:160px"><input id="pv-secret" type="password" autocomplete="new-password" placeholder="${c.has_secret ? 'Secret key (saved: leave empty to keep it)' : 'Secret key'}" style="flex:1;min-width:160px"></div>
+        <p class="hint">Create a free account with the provider to get the two keys. Visitors' browsers talk to that provider to prove they are real, so mention it in your privacy notice.</p>
+        <h3 style="margin:14px 0 6px;font-size:15px">Proof of consent</h3>
+        ${chk('pv-ip', p.record_ip, 'Keep the network (IP) address of each signup', '(with the date, as proof that the person agreed)')}
+        <h3 style="margin:14px 0 6px;font-size:15px">People's own data</h3>
+        ${chk('pv-exp', p.pref_export, 'Let people download a copy of their data', '(from the page their unsubscribe link opens)')}
+        ${chk('pv-era', p.pref_erase, 'Let people delete their own data', '(their address is then blocked, so they are not added again by mistake)')}
+        <div class="row" style="margin-top:10px"><button class="primary" id="pv-save">Save</button></div>`;
+      $('#main').append(el);
+      $('#pv-save', el).onclick = guard(async () => {
+        await api('/privacy', 'PUT', { block_disposable: $('#pv-disp', el).checked, domain_block: $('#pv-block', el).value, domain_allow: $('#pv-allow', el).value, record_ip: $('#pv-ip', el).checked, pref_export: $('#pv-exp', el).checked, pref_erase: $('#pv-era', el).checked,
+          captcha: { provider: $('#pv-cap', el).value, site_key: $('#pv-site', el).value, secret: $('#pv-secret', el).value } });
+        toast('Saved'); route();
+      });
+    });
   }).catch(() => {});
 
   renderGeoCard({ $, esc, api, toast, guard, main, every });

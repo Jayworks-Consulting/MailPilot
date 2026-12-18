@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
 import { keyInfo, exportKey } from './lib/secrets.js';
-import { sealSecret, sealStoredSecrets, sealBackupFiles, db, all, get, run, tx, now, getSetting, setSetting, suppress, unsuppress, outboxDir, closeAllDbs, maintenance, DATA_DIR, activeWorkspaces, currentWs, inWorkspace, workspaceExists, listWorkspaces, createWorkspace, updateWorkspace, updateWorkspaceMeta, deleteWorkspace, workspaceDb } from './lib/db.js';
+import { inRoot, sealSecret, sealStoredSecrets, sealBackupFiles, db, all, get, run, tx, now, getSetting, setSetting, suppress, unsuppress, outboxDir, closeAllDbs, maintenance, DATA_DIR, activeWorkspaces, currentWs, inWorkspace, workspaceExists, listWorkspaces, createWorkspace, updateWorkspace, updateWorkspaceMeta, deleteWorkspace, workspaceDb } from './lib/db.js';
 import { checkDomain, verifyMany } from './lib/deliverability.js';
 import { scanAll, applyBounce } from './lib/bounces.js';
 import { checkTargets } from './lib/blocklist.js';
@@ -35,10 +35,11 @@ import { clientIp as clientIpOf, isLocalRequest, parseUA } from './lib/netutil.j
 import { replyOf, checkReply, cleanReply } from './lib/reply.js';
 import { backupArchive, backupStatus, startBackups, BACKUP_DIR } from './lib/backup.js';
 import { restoreArchive } from './lib/restore.js';
-import { operatorDenied, emailInList, parseEmailList, ADMIN_ONLY_MESSAGE } from './lib/roles.js';
+import { operatorDenied, emailInList, parseEmailList, accessFor, cleanAccess, ADMIN_ONLY_MESSAGE } from './lib/roles.js';
 import { describe as describeAction, targetName, record as recordActivity, recent as recentActivity, prune as pruneActivity } from './lib/activity.js';
 import { sendingState, isPaused, resumeSending } from './lib/clientguard.js';
 import { scoreSubject, ideasFor, detectGoal, clientInsights, sendCoach, brandName } from './lib/coach.js';
+import { privacySettings, privacyView, savePrivacy, checkEmail, captchaHtml, captchaOn, captchaToken, verifyCaptcha, recordConsent, recordConfirmation, preferenceLists, savePreferences, exportData, eraseContact } from './lib/privacy.js';
 import { TEMPLATES as SURVEY_TEMPLATES, getSurvey, createSurvey, updateSurvey, setSurveyStatus, deleteSurvey, scaleOf, isValidAnswer, hasFirstQuestion, validateSubmission, saveSubmission, myAnswers, cleanSurvey, cleanTheme as cleanSurveyTheme, tooManyAnonymous, results as surveyResults, exportCsv as surveyCsv, responseCount as surveyResponses, sentCount as surveySent, publicLink, expandSurveyTags, previewBlock as surveyEmailBlock, notOpen as surveysNotOpen, QTYPES as SURVEY_QTYPES } from './lib/surveys.js';
 import * as SP from './lib/surveypage.js';
 import { buildEmail, analyze, newToken, SAMPLE_CONTACT, safeJson, esc, htmlToText, utmOf, footerSettings, cleanFooter, frameSettings, cleanFrame, SOCIALS } from './lib/render.js';
@@ -108,7 +109,8 @@ function importContacts({ csv, listId, newListName, tags }) {
   const iname = col(['name', 'full_name', 'fullname']);
   const itags = col(['tags', 'tag']);
   const used = new Set([ie, ifn, iln, iname, itags]);
-  const res = { added: 0, updated: 0, invalid: 0, duplicates: 0, skippedUnsubscribed: 0, suppressed: 0, invalidSamples: [] };
+  const res = { added: 0, updated: 0, invalid: 0, duplicates: 0, skippedUnsubscribed: 0, suppressed: 0, blocked: 0, blockedSamples: [], invalidSamples: [] };
+  const priv = privacySettings();
   const sup = new Set(all('SELECT email FROM suppressions').map((r) => r.email.toLowerCase()));
   const seen = new Set();
   const touched = [], tagEvents = [];
@@ -120,6 +122,7 @@ function importContacts({ csv, listId, newListName, tags }) {
       const m = email.match(/<([^>]+)>/); if (m) email = m[1];
       if (!isEmail(email)) { res.invalid++; if (res.invalidSamples.length < 5) res.invalidSamples.push(email || '(blank)'); continue; }
       if (sup.has(email)) { res.suppressed++; continue; }
+      if (!checkEmail(email, priv).ok) { res.blocked++; if (res.blockedSamples.length < 5) res.blockedSamples.push(email); continue; }
       if (seen.has(email)) { res.duplicates++; continue; }
       seen.add(email);
       let fn = ifn >= 0 ? (r[ifn] || '').trim() : '', ln = iln >= 0 ? (r[iln] || '').trim() : '';
@@ -242,8 +245,8 @@ route('PUT', '/api/bcc', ({ body }) => {
 route('GET', '/api/defaults', () => campaignDefaults());
 route('PUT', '/api/defaults', ({ body }) => saveCampaignDefaults(body, (id) => !!get('SELECT 1 x FROM accounts WHERE id=?', id)));
 // facts for "About" and for asking someone for help (no passwords, no contact details)
-route('GET', '/api/diagnostics', () => {
-  const live = listWorkspaces().filter((w) => !w.archived), fmt = (sec) => { const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60); return d ? `${d} day${d > 1 ? 's' : ''} ${h} h` : h ? `${h} h ${m} min` : `${m} min`; };
+route('GET', '/api/diagnostics', ({ allowed }) => {
+  const live = listWorkspaces().filter((w) => !w.archived && canSee(allowed, w.id)), fmt = (sec) => { const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60); return d ? `${d} day${d > 1 ? 's' : ''} ${h} h` : h ? `${h} h ${m} min` : `${m} min`; };
   let contacts = 0, queued = 0, sent24 = 0, bytes = 0;
   for (const w of live) {
     const d = workspaceDb(w.id), n = (sql, ...p) => d.prepare(sql).get(...p).n;
@@ -348,7 +351,7 @@ route('POST', '/api/accounts/:id/test', async ({ params }) => {
 });
 
 // lists
-route('GET', '/api/lists', () => all(`SELECT l.*, (SELECT COUNT(*) FROM list_members lm JOIN contacts c ON c.id=lm.contact_id WHERE lm.list_id=l.id AND c.status='subscribed') AS subscribed,
+route('GET', '/api/lists', () => all(`SELECT l.*, (SELECT COUNT(*) FROM list_members lm JOIN contacts c ON c.id=lm.contact_id WHERE lm.list_id=l.id AND c.status='subscribed' AND NOT EXISTS (SELECT 1 FROM list_optouts o WHERE o.contact_id=lm.contact_id AND o.list_id=l.id)) AS subscribed, (SELECT COUNT(*) FROM list_optouts o WHERE o.list_id=l.id) AS optouts,
   (SELECT COUNT(*) FROM list_members lm WHERE lm.list_id=l.id) AS total FROM lists l ORDER BY l.name`));
 // a list name must be filled in, short, and different from every other list
 function listName(raw, exceptId = 0) {
@@ -360,7 +363,15 @@ function listName(raw, exceptId = 0) {
   return name;
 }
 route('POST', '/api/lists', ({ body }) => ({ id: Number(run('INSERT INTO lists(name,created_at) VALUES(?,?)', listName(body.name), now()).lastInsertRowid) }));
-route('PUT', '/api/lists/:id', ({ params, body }) => { need(get('SELECT 1 x FROM lists WHERE id=?', params.id), 'That list no longer exists.'); run('UPDATE lists SET name=? WHERE id=?', listName(body.name, params.id), params.id); return { ok: true }; });
+route('PUT', '/api/lists/:id', ({ params, body }) => {
+  const cur = need(get('SELECT * FROM lists WHERE id=?', params.id), 'That list no longer exists.');
+  const name = body.name === undefined ? cur.name : listName(body.name, params.id);
+  run('UPDATE lists SET name=?, public=?, public_name=?, public_about=? WHERE id=?', name, body.public === undefined ? cur.public : (body.public ? 1 : 0),
+    body.public_name === undefined ? cur.public_name : String(body.public_name).trim().slice(0, 80), body.public_about === undefined ? cur.public_about : String(body.public_about).trim().slice(0, 300), params.id);
+  return { ok: true };
+});
+route('GET', '/api/privacy', () => privacyView());
+route('PUT', '/api/privacy', ({ body }) => savePrivacy(body));
 // deleting a list never deletes the people in it
 route('DELETE', '/api/lists/:id', ({ params }) => { const n = get('SELECT COUNT(*) n FROM list_members WHERE list_id=?', params.id).n; run('DELETE FROM lists WHERE id=?', params.id); return { ok: true, people: n }; });
 // merge one list into another: everyone moves across, the old list goes away, and forms / automations / campaigns that used it now use the other one
@@ -471,17 +482,10 @@ route('GET', '/api/contacts/:id/export', ({ params }) => {
 });
 // Erase everything about a person. By default their address stays on the do-not-email list, so they cannot be re-added by accident.
 route('POST', '/api/contacts/:id/erase', ({ params, body }) => {
-  const c = need(get('SELECT * FROM contacts WHERE id=?', params.id), 'Not found');
-  const removed = tx(() => {
-    const ev = Number(run('DELETE FROM events WHERE contact_id=?', c.id).changes);
-    const msg = Number(run('DELETE FROM messages WHERE contact_id=?', c.id).changes);
-    run('DELETE FROM confirmations WHERE contact_id=?', c.id); run('DELETE FROM enrollments WHERE contact_id=?', c.id);
-    run('DELETE FROM list_members WHERE contact_id=?', c.id); run('DELETE FROM contacts WHERE id=?', c.id);
-    return { events: ev, emails: msg };
-  });
-  if (body.keep_block !== false) suppress(c.email, 'erased'); else unsuppress(c.email);
-  emit('erased', { email: c.email });
-  return { ok: true, removed, blocked: body.keep_block !== false };
+  need(get('SELECT 1 x FROM contacts WHERE id=?', params.id), 'Not found');
+  const r = eraseContact(Number(params.id), { keepBlock: body.keep_block !== false });
+  emit('erased', { email: r.email });
+  return { ok: true, removed: r.removed, blocked: r.blocked };
 });
 route('GET', '/api/tags', () => {
   const m = new Map();
@@ -536,8 +540,8 @@ route('GET', '/api/contacts/export', ({ query }) => {
   const { where, p } = contactWhere(query);
   const rows = all(`SELECT c.* FROM contacts c WHERE ${where} ORDER BY c.id`, ...p);
   const keys = [...new Set(rows.flatMap((r) => Object.keys(safeJson(r.fields, {}))))];
-  const lines = [['email', 'first_name', 'last_name', 'status', 'tags', 'country', 'region', 'city', 'signed_up_from', ...keys].join(',')];
-  for (const r of rows) { const f = safeJson(r.fields, {}); lines.push([r.email, r.first_name, r.last_name, r.status, r.tags, r.country, r.region, r.city, r.origin, ...keys.map((k) => f[k])].map(csvCell).join(',')); }
+  const lines = [['email', 'first_name', 'last_name', 'status', 'tags', 'country', 'region', 'city', 'signed_up_from', 'agreed_at', 'agreed_from_address', ...keys].join(',')];
+  for (const r of rows) { const f = safeJson(r.fields, {}); lines.push([r.email, r.first_name, r.last_name, r.status, r.tags, r.country, r.region, r.city, r.origin, r.consent_at ? new Date(r.consent_at).toISOString() : '', r.consent_ip || '', ...keys.map((k) => f[k])].map(csvCell).join(',')); }
   return { __raw: lines.join('\r\n'), type: 'text/csv', filename: 'contacts.csv' };
 });
 
@@ -1252,14 +1256,15 @@ function clientStats(w) {
   return { ...s, steps, issues, progress: Math.round(done / steps.length * 100), next_step: required.find((x) => !x.done) || null, health };
 }
 const clientMeta = (w) => ({ contact_name: w.contact_name || '', contact_email: w.contact_email || '', website: w.website || '', industry: w.industry || '', pinned: !!w.pinned, has_notes: !!(w.notes || '').trim() });
-route('GET', '/api/workspaces', ({ ws }) => {
-  const list = listWorkspaces().map((w) => ({ id: w.id, name: w.name, color: w.color, archived: !!w.archived, created_at: w.created_at, ...clientMeta(w), ...clientStats(w) }));
+route('GET', '/api/workspaces', ({ ws, allowed }) => {
+  const list = listWorkspaces().filter((w) => canSee(allowed, w.id)).map((w) => ({ id: w.id, name: w.name, color: w.color, archived: !!w.archived, created_at: w.created_at, ...clientMeta(w), ...clientStats(w) }));
   const upcoming = [];
   for (const w of list.filter((x) => !x.archived)) for (const c of workspaceDb(w.id).prepare("SELECT id, name, scheduled_at FROM campaigns WHERE status='scheduled' AND scheduled_at BETWEEN ? AND ? ORDER BY scheduled_at LIMIT 5").all(Date.now(), Date.now() + 7 * DAY)) upcoming.push({ ws: w.id, client: w.name, color: w.color, id: c.id, name: c.name, at: c.scheduled_at });
   upcoming.sort((a, b) => a.at - b.at);
   return { current: ws, workspaces: list, upcoming: upcoming.slice(0, 12) };
 });
-route('GET', '/api/workspaces/:id/summary', ({ params }) => {
+route('GET', '/api/workspaces/:id/summary', ({ params, allowed }) => {
+  if (!canSee(allowed, params.id)) throw noAccess();
   const id = Number(params.id), w = need(listWorkspaces().find((x) => x.id === id), 'Client not found'), d = workspaceDb(id);
   const base = { id: w.id, name: w.name, color: w.color, archived: !!w.archived, created_at: w.created_at, notes: w.notes || '', ...clientMeta(w), ...clientStats(w) };
   const recent = d.prepare("SELECT id, name, status, sent_at, scheduled_at, created_at FROM campaigns WHERE COALESCE(archived,0)=0 ORDER BY COALESCE(sent_at, scheduled_at, created_at) DESC LIMIT 8").all().map((c) => ({
@@ -1484,12 +1489,12 @@ route('POST', '/api/portal', ({ body }) => {
   if (body.action === 'revoke') setSetting('portal_token', ''); else if (body.action === 'renew' || !getSetting('portal_token')) setSetting('portal_token', newToken());
   return portalLink();
 });
-route('GET', '/api/calendar', ({ query }) => {
+route('GET', '/api/calendar', ({ query, allowed }) => {
   const m = /^(\d{4})-(\d{2})$/.exec(String(query.month || ''));
   const t = new Date(), d0 = m ? new Date(+m[1], +m[2] - 1, 1) : new Date(t.getFullYear(), t.getMonth(), 1);
   let from = d0.getTime(), to = new Date(d0.getFullYear(), d0.getMonth() + 1, 1).getTime();
   if (/^\d{10,14}$/.test(String(query.from || '')) && /^\d{10,14}$/.test(String(query.to || ''))) { from = Number(query.from); to = Number(query.to); need(to > from && to - from <= 100 * 86400000, 'Choose a shorter range (up to 100 days).'); }
-  const list = query.all === '1' ? activeWorkspaces() : listWorkspaces().filter((w) => w.id === currentWs());
+  const list = query.all === '1' ? activeWorkspaces().filter((w) => canSee(allowed, w.id)) : listWorkspaces().filter((w) => w.id === currentWs());
   const items = [], drafts = [];
   for (const w of list) inWorkspace(w.id, () => {
     for (const c of all('SELECT * FROM campaigns')) {
@@ -1604,9 +1609,9 @@ const reportLink = () => {
 };
 route('GET', '/api/report', ({ query }) => reportData(query));
 // every active client side by side, for the same period (the agency's overview)
-route('GET', '/api/report/overview', ({ query }) => {
+route('GET', '/api/report/overview', ({ query, allowed }) => {
   const r = rangeFromQuery(query), pick = (x) => ({ sent: x.sent, delivered: x.delivered, opens: x.opens, clicks: x.clicks, unsubs: x.unsubs, bounced: x.bounced, people: x.people, openRate: x.openRate, clickRate: x.clickRate, unsubRate: x.unsubRate, bounceRate: x.bounceRate });
-  const clients = activeWorkspaces().map((w) => inWorkspace(w.id, () => {
+  const clients = activeWorkspaces().filter((w) => canSee(allowed, w.id)).map((w) => inWorkspace(w.id, () => {
     const rep = buildReport(r.from, r.to);
     return { id: w.id, name: w.name, color: w.color, current: pick(rep.current), previous: pick(rep.previous), list: rep.list, campaigns: rep.campaigns.length, goals: reportStyle().goals };
   }));
@@ -1897,8 +1902,8 @@ function renderForm(f0, o = {}) {
   }
   const emailHtml = wrap('Email address', inp('email', 'email', 'Your email address', 'required autocomplete="email"'));
   const btn = `<button type="submit">${esc(f.button_text || 'Subscribe')}</button>`;
-  const inline = s.layout === 'inline' && !extras.length && !f.consent_text;
-  const body = inline ? `<div class="inl">${emailHtml}${btn}</div>` : `${extras.join('')}${emailHtml}${f.consent_text ? `<div class="fld"><label class="chk"><input type="checkbox" name="consent" value="1" required> <span>${esc(f.consent_text)}</span></label></div>` : ''}${btn}`;
+  const inline = s.layout === 'inline' && !extras.length && !f.consent_text && !o.captcha;
+  const body = inline ? `<div class="inl">${emailHtml}${btn}</div>` : `${extras.join('')}${emailHtml}${f.consent_text ? `<div class="fld"><label class="chk"><input type="checkbox" name="consent" value="1" required> <span>${esc(f.consent_text)}</span></label></div>` : ''}${o.captcha || ''}${btn}`;
   const css = `*{box-sizing:border-box}html{background:transparent}body{margin:0;padding:${o.embed ? '2px' : '18px'};font-family:${FONTS[s.font]};color:${s.text};font-size:16px;line-height:1.45}
 form{max-width:${s.width}px;margin:0 auto;${s.bg ? `background:${s.bg};padding:24px;border-radius:${s.radius}px;${s.border ? `box-shadow:0 1px 3px rgba(0,0,0,.12),0 8px 24px rgba(0,0,0,.06)` : ''}` : ''}text-align:${s.align}}
 h2{margin:0 0 6px;font-size:22px;line-height:1.25}.desc{margin:0 0 16px;opacity:.82}
@@ -1919,7 +1924,7 @@ h();if(window.ResizeObserver)new ResizeObserver(h).observe(document.body);
 function say(t,ok){var e=f.querySelector('.err');if(!e){e=document.createElement('div');e.className='err';e.setAttribute('role','alert');f.insertBefore(e,f.firstChild)}e.textContent=t;h()}
 f.addEventListener('submit',function(ev){ev.preventDefault();b.disabled=true;
 fetch(f.action,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','Accept':'application/json'},body:new URLSearchParams(new FormData(f)).toString()}).then(function(r){return r.json()}).then(function(j){
-if(!j.ok){b.disabled=false;say(j.error||'Something went wrong. Please try again.');return}
+if(!j.ok){b.disabled=false;try{if(window.turnstile)turnstile.reset();if(window.hcaptcha)hcaptcha.reset()}catch(e){}say(j.error||'Something went wrong. Please try again.');return}
 if(j.redirect){try{parent.postMessage({mpForm:ref,done:1,redirect:j.redirect},'*')}catch(e){}if(window.top===window)location.href=j.redirect;return}
 var d=document.createElement('div');d.className='ok';d.setAttribute('role','status');d.textContent=j.message;f.innerHTML='';f.appendChild(d);try{parent.postMessage({mpForm:ref,done:1},'*')}catch(e){}h()
 }).catch(function(){f.submit()})})})()</script>`;
@@ -1999,7 +2004,7 @@ async function handlePublic(req, res, url) {
         run('UPDATE forms SET views=COALESCE(views,0)+1 WHERE id=?', f.id);
         if (src) run('INSERT INTO form_source_views(form_id,source,views) VALUES(?,?,1) ON CONFLICT(form_id,source) DO UPDATE SET views=views+1', f.id, src);
       }
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(renderForm(f, { embed: url.searchParams.get('embed') === '1', source: src })); return true;
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(renderForm(f, { embed: url.searchParams.get('embed') === '1', source: src, captcha: captchaHtml() })); return true;
     }
     if (req.method !== 'POST') { send(res, 405, 'Method not allowed', 'text/plain'); return true; }
     const raw = await readBody(req);
@@ -2015,13 +2020,16 @@ async function handlePublic(req, res, url) {
       else { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(formPage('Thank you', `<h2>${esc(f.success_message)}</h2>`)); }
       return true;
     };
-    const fail = (msg, code = 400) => { if (wantsJson) return jsonOut(code, { ok: false, error: msg }); res.writeHead(code, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(renderForm(f, { note: msg, values: data, source: cleanSource(data.src) })); return true; };
+    const fail = (msg, code = 400) => { if (wantsJson) return jsonOut(code, { ok: false, error: msg }); res.writeHead(code, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(renderForm(f, { note: msg, values: data, source: cleanSource(data.src), captcha: captchaHtml() })); return true; };
     if (f.status === 'off') return fail('Signups are closed right now.', 403);
     const email = String(data.email || '').trim().toLowerCase();
     const elapsed = Date.now() - Number(data.t || 0);
     if (data.website || (data.t && elapsed < 1500)) return done();               // bot traps: pretend success
     if (tooMany(clientIp(req))) { if (wantsJson) return jsonOut(429, { ok: false, error: 'Too many sign-ups from your network. Please try again later.' }); send(res, 429, formPage('Slow down', '<h2>Too many sign-ups from your network. Please try again later.</h2>'), 'text/html'); return true; }
     if (!isEmail(email)) return fail('That email address does not look right. Please check it.');
+    const priv = privacySettings(), rule = checkEmail(email, priv);
+    if (!rule.ok) return fail(rule.message);
+    if (captchaOn(priv) && !(await verifyCaptcha(captchaToken(data, priv), clientIp(req), priv))) return fail('Please complete the “I am not a robot” check, then press the button again.');
     const first = String(data.first_name || '').trim().slice(0, 80);
     const extra = {}; let last = '';
     for (const q of parseJ(f.fields, [])) {
@@ -2055,6 +2063,7 @@ async function handlePublic(req, res, url) {
     if (!c) {
       const id = Number(run('INSERT INTO contacts(email,first_name,last_name,fields,notes,created_at,status,source,origin) VALUES(?,?,?,?,?,?,?,?,?)', email, first, last, JSON.stringify(extra), consentNote, now(), f.double_optin ? 'pending' : 'subscribed', 'form:' + f.id, cleanSource(data.src)).lastInsertRowid);
       c = get('SELECT * FROM contacts WHERE id=?', id);
+      recordConsent(id, { ip: clientIp(req), formId: f.id }, priv);
       if (!f.double_optin) { activate(id, f.list_id); applyFormTags(f, id); }
     } else {
       // someone else's address: only fill in blanks, never overwrite what is already known
@@ -2079,7 +2088,7 @@ async function handlePublic(req, res, url) {
     const c = get('SELECT * FROM contacts WHERE id=?', cf.contact_id);
     if (c) {
       const sup = get('SELECT reason FROM suppressions WHERE email=?', c.email);
-      if (!sup || sup.reason === 'unsubscribe') { unsuppress(c.email); activate(c.id, f.list_id); applyFormTags(f, c.id); }
+      if (!sup || sup.reason === 'unsubscribe') { unsuppress(c.email); activate(c.id, f.list_id); applyFormTags(f, c.id); recordConfirmation(c.id, { ip: clientIp(req) }); }
     }
     run('DELETE FROM confirmations WHERE token=?', m[1]);
     if (/^https?:\/\//i.test(f.confirmed_url || '')) { res.writeHead(303, { Location: f.confirmed_url }); res.end(); }
@@ -2110,6 +2119,10 @@ const cookieGet = (req, name) => (String(req.headers.cookie || '').match(new Reg
 const cookieOf = (req) => cookieGet(req, 'mp_session');
 const sessionOf = (req) => { const t = cookieOf(req); const s = t && sessions.get(t); if (s && s.exp > Date.now()) return s; if (t) sessions.delete(t); return null; };
 const roleOf = (req) => sessionOf(req)?.role || 'admin';
+// Which clients may this person open? null = all. Read from the main database whichever client the request is about.
+const accessOf = (req) => { const s = sessionOf(req); return s && s.role === 'operator' ? inRoot(() => accessFor(safeJson(getSetting('operator_access', '{}'), {}), { role: 'operator', email: s.email })) : null; };
+const canSee = (allowed, id) => !allowed || allowed.includes(Number(id));
+const noAccess = () => Object.assign(new Error('You do not have access to that client. Ask the admin.'), { status: 403 });
 // who is acting, for the activity log: a Google email, or the role when a shared password was used
 const actorOf = (req) => { const s = sessionOf(req); return { who: s?.email || (s ? (s.role === 'operator' ? 'Operator' : 'Admin') : 'Admin (this computer)'), role: s?.role || 'admin' }; };
 const audit = (req, action, detail = '', ws = 1) => recordActivity({ ...actorOf(req), ws, action, detail });   // no session means the owner on their own computer
@@ -2278,7 +2291,8 @@ async function handleAuth(req, res, url) {
     const c = googleCfg(), s = sessionOf(req);
     send(res, 200, {
       password_set: !!adminHash(), managed_by_env: !!envHash, local: isLocalRequest(req.headers, req.socket.remoteAddress), signed_in: !!s, email: s?.email || '', role: 'admin',
-      operators: { password_set: !!operatorHash(), password_env: !!envOpHash, password_possible: !!adminHash(), google: googleOperators().join('\n'), google_env: !!process.env.MAILPILOT_GOOGLE_OPERATORS },
+      clients: listWorkspaces().filter((w) => !w.archived).map((w) => ({ id: w.id, name: w.name, color: w.color })),
+      operators: { access: safeJson(getSetting('operator_access', '{}'), {}), password_set: !!operatorHash(), password_env: !!envOpHash, password_possible: !!adminHash(), google: googleOperators().join('\n'), google_env: !!process.env.MAILPILOT_GOOGLE_OPERATORS },
       google: { enabled: googleOn(), client_id: c.id || '', has_secret: !!c.secret, allowed: c.allowed.join('\n'), redirect_uri: googleRedirect(), env: !!process.env.MAILPILOT_GOOGLE_CLIENT_ID,
         users: all('SELECT email, name, picture, created_at, last_login, blocked FROM google_users ORDER BY last_login DESC').map((u) => ({ ...u, role: emailInList(u.email, googleOperators()) ? 'operator' : 'admin' })) },
     }); return true;
@@ -2341,6 +2355,11 @@ async function handleAuth(req, res, url) {
       const me = sessionOf(req)?.email;
       if (me && emailInList(me, list)) return bad('You cannot make yourself an operator: you would lose access to this page.');
       setSetting('google_operators', [...new Set(list)].join('\n'));
+    }
+    if (b.access !== undefined) {
+      const live = listWorkspaces().filter((w) => !w.archived).map((w) => w.id), shared = cleanAccess(b.access, live, googleOperators());
+      for (const [k, ids] of [['the shared operator password', shared.password], ...Object.entries(shared.people)]) if (Array.isArray(ids) && !ids.length) return bad(`Choose at least one client for ${k}, or choose all clients. An operator with no clients cannot do anything.`);
+      setSetting('operator_access', JSON.stringify(shared));
     }
     for (const [t, x] of sessions) if (x.role === 'operator' || (x.email && emailInList(x.email, googleOperators()))) sessions.delete(t);   // they sign in again with their new access
     send(res, 200, { ok: true }); return true;
@@ -2566,11 +2585,50 @@ async function handleTracking(req, res, url) {
     }
     res.writeHead(302, { Location: link.url }); res.end(); return true;
   }
-  if ((m = url.pathname.match(/^\/u\/((?:w\d+x)?[a-f0-9]+)$/))) {
+  if ((m = url.pathname.match(/^\/u\/((?:w\d+x)?[a-f0-9]+)(?:\/(data|erase))?$/))) {
     const msg = get('SELECT * FROM messages WHERE token=?', m[1]);
-    if (!msg) { send(res, 404, pageShell('Not found', '<h2>Link not recognised</h2>'), 'text/html'); return true; }
-    if (req.method === 'POST') { unsubscribe(msg); send(res, 200, pageShell('Unsubscribed', '<h2>You have been unsubscribed.</h2><p>You will not receive any more emails from us.</p>'), 'text/html'); return true; }
-    send(res, 200, pageShell('Unsubscribe', `<h2>Unsubscribe from our emails?</h2><form method="post"><button style="font-size:16px;padding:10px 22px;border:0;border-radius:6px;background:#2563eb;color:#fff;cursor:pointer">Yes, unsubscribe me</button></form>`), 'text/html'); return true;
+    const page = (title, body, code = 200) => { send(res, code, pageShell(title, body), 'text/html'); return true; };
+    if (!msg) return page('Not found', '<h2>Link not recognised</h2>', 404);
+    const me = `/u/${m[1]}`, who = get('SELECT * FROM contacts WHERE id=?', msg.contact_id), ps = privacySettings();
+    const gone = '<h2>You have been unsubscribed.</h2><p>You will not receive any more emails from us.</p>';
+    // a copy of what is held about them
+    if (m[2] === 'data') {
+      if (!who || !ps.pref_export) return page('Not available', '<h2>This is not available.</h2><p>Please contact the sender to ask for a copy of your data.</p>', 404);
+      recordActivity({ who: 'A contact', role: '', ws: currentWs(), action: 'A contact downloaded their own data' });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': 'attachment; filename="my-data.json"', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(exportData(who.id), null, 2)); return true;
+    }
+    // deleting it: ask first, then do it
+    if (m[2] === 'erase') {
+      if (!who || !ps.pref_erase) return page('Not available', '<h2>This is not available.</h2><p>Please contact the sender to ask for your data to be deleted.</p>', 404);
+      if (req.method === 'POST') {
+        const f = new URLSearchParams(await readBody(req).catch(() => ''));
+        if (f.get('confirm') !== 'yes') { res.writeHead(303, { Location: me }); res.end(); return true; }
+        eraseContact(who.id, { keepBlock: true });
+        recordActivity({ who: 'A contact', role: '', ws: currentWs(), action: 'A contact deleted their own data' });
+        return page('Deleted', '<h2>Your data has been deleted.</h2><p>Your email address was added to our do-not-email list, so you will not be contacted again.</p>');
+      }
+      return page('Delete my data', `<h2>Delete everything we hold about you?</h2><p>This removes your details, your subscriptions and your email history. It cannot be undone.</p><form method="post" action="${me}/erase"><input type="hidden" name="confirm" value="yes"><button style="font-size:16px;padding:10px 22px;border:0;border-radius:6px;background:#b91c1c;color:#fff;cursor:pointer">Yes, delete my data</button></form><p><a href="${me}">No, go back</a></p>`);
+    }
+    if (req.method === 'POST') {
+      const f = new URLSearchParams(await readBody(req).catch(() => '')), act = f.get('action');
+      if (act === 'save' && who) {                                              // they chose which lists to keep
+        const r = savePreferences(who.id, f.getAll('keep'));
+        if (r.everything) { unsubscribe(msg); return page('Unsubscribed', gone); }
+        return page('Saved', `<h2>Your choices are saved.</h2><p>Thank you. You will only get the emails you kept.</p><p><a href="${me}">Change them again</a></p>`);
+      }
+      unsubscribe(msg);                                                        // "unsubscribe from everything", or the one-click request a mail app sends
+      return page('Unsubscribed', gone);
+    }
+    const lists = who && who.status === 'subscribed' ? preferenceLists(who.id) : [];
+    if (lists.length) {
+      const own = (ps.pref_export || ps.pref_erase) ? `<hr style="border:0;border-top:1px solid #ddd;margin:22px 0 12px"><p style="font-size:14px;color:#555">Your data: ${[ps.pref_export ? `<a href="${me}/data">download a copy</a>` : '', ps.pref_erase ? `<a href="${me}/erase">delete it</a>` : ''].filter(Boolean).join(' · ')}</p>` : '';
+      return page('Your email preferences', `<h2>Your email preferences</h2><p style="color:#555">Choose what you would like to keep receiving.</p>
+        <form method="post" action="${me}" style="text-align:left;max-width:380px;margin:0 auto">${lists.map((l) => `<label style="display:block;margin:10px 0;padding:10px 12px;border:1px solid #d5d9e2;border-radius:8px;cursor:pointer"><input type="checkbox" name="keep" value="${l.id}" ${l.subscribed ? 'checked' : ''}> <b>${esc(l.name)}</b>${l.about ? `<div style="font-size:13px;color:#666;margin-left:22px">${esc(l.about)}</div>` : ''}</label>`).join('')}
+        <div style="text-align:center;margin-top:14px"><button name="action" value="save" style="font-size:16px;padding:10px 22px;border:0;border-radius:6px;background:#2563eb;color:#fff;cursor:pointer">Save my choices</button></div>
+        <div style="text-align:center;margin-top:12px"><button name="action" value="all" style="font-size:14px;padding:6px 12px;border:0;background:none;color:#b91c1c;text-decoration:underline;cursor:pointer">Unsubscribe me from everything</button></div></form>${own}`);
+    }
+    return page('Unsubscribe', `<h2>Unsubscribe from our emails?</h2><form method="post"><button style="font-size:16px;padding:10px 22px;border:0;border-radius:6px;background:#2563eb;color:#fff;cursor:pointer">Yes, unsubscribe me</button></form>${who && (ps.pref_export || ps.pref_erase) ? `<p style="font-size:14px;color:#555;margin-top:22px">Your data: ${[ps.pref_export ? `<a href="${me}/data">download a copy</a>` : '', ps.pref_erase ? `<a href="${me}/erase">delete it</a>` : ''].filter(Boolean).join(' · ')}</p>` : ''}`);
   }
   return false;
 }
@@ -2581,14 +2639,18 @@ const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css
 
 // Which client is this request about?  Public links carry it in the token; the admin app sends it with every call.
 const requestedWs = (req, url) => {
-  const given = req.headers['x-workspace'] || url.searchParams.get('ws');
+  const allowed = accessOf(req), given = req.headers['x-workspace'] || url.searchParams.get('ws');
   if (given) {
     const id = Number(given);
     if (!workspaceExists(id)) throw Object.assign(new Error('That client no longer exists. Reload the page.'), { status: 400 });
+    if (!canSee(allowed, id)) throw noAccess();
     return id;
   }
-  const ck = /(?:^|;\s*)mp_ws=(\d+)/.exec(req.headers.cookie || '');
-  return ck && workspaceExists(Number(ck[1])) ? Number(ck[1]) : 1;
+  const ck = /(?:^|;\s*)mp_ws=(\d+)/.exec(req.headers.cookie || ''), pick = ck && workspaceExists(Number(ck[1])) ? Number(ck[1]) : 1;
+  if (canSee(allowed, pick)) return pick;
+  const first = activeWorkspaces().find((w) => canSee(allowed, w.id));                 // the client they last used is not theirs: start on the first one that is
+  if (!first) throw Object.assign(new Error('No clients have been given to you yet. Ask the admin.'), { status: 403 });
+  return first.id;
 };
 function pickWorkspace(req, url) {
   const p = url.pathname;
@@ -2645,7 +2707,7 @@ async function handle(req, res, url) {
         const raw = ['POST', 'PUT', 'DELETE'].includes(req.method) ? await readBody(req) : '';
         const body = raw ? JSON.parse(raw) : {};
         const wsNow = requestedWs(req, url), named = hit ? targetName(hit.kind, hit.id) : '';          // the name is read first: a deleted thing is gone afterwards
-        const out = await r.handler({ params: m.groups || {}, query: Object.fromEntries(url.searchParams), body, ws: wsNow, actor: actorOf(req) });
+        const out = await r.handler({ params: m.groups || {}, query: Object.fromEntries(url.searchParams), body, ws: wsNow, actor: actorOf(req), allowed: accessOf(req) });
         if (hit) audit(req, hit.action, named ? `“${named}”` : (typeof body.name === 'string' && body.name ? `“${body.name}”` : hit.id ? `#${hit.id}` : ''), wsNow);
         if (out?.__raw !== undefined) {
           res.writeHead(200, { 'Content-Type': out.binary ? out.type : out.type + '; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Disposition': `attachment; filename="${out.filename}"` });
