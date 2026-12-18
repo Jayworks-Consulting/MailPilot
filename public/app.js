@@ -3,6 +3,7 @@ import { createBuilder, newDoc, parseDoc } from './builder.js';
 import { initContacts } from './contacts.js';
 import { initCampaigns } from './campaigns.js';
 import { createAsk } from './ui.js';
+import { qrSvg } from './qr.js';
 import { initAutomations } from './automation.js';
 import { initAnalytics } from './analytics.js';
 import { initInbox } from './inbox.js';
@@ -1359,6 +1360,62 @@ views.settings = async (op, id) => {
         toast('Saved'); route();
       });
     });
+  }).catch(() => {});
+
+  // ---- web version and public archive (operators may run these too)
+  api('/archive').then((a) => {
+    const el = document.createElement('div'); el.className = 'card';
+    el.innerHTML = `<h2>Web version and public archive</h2>
+      <p>People can read any email you sent as a web page. Put <code>{{view_url}}</code> in an email to link to it, or let MailPilot add a small line at the top of every campaign.</p>
+      <label class="mx-opt"><input type="checkbox" id="wv-line" ${a.view_link ? 'checked' : ''}> <span>Add a “view in browser” line to the top of every campaign</span></label>
+      <div class="field"><label>Words for that line</label><input id="wv-text" maxlength="80" value="${esc(a.view_text)}"></div>
+      <h3 style="margin:14px 0 6px;font-size:15px">Public archive</h3>
+      <p class="hint">A page anyone can open that lists the campaigns you choose to publish, with an RSS feed. Publish a sent campaign from its “⋯” menu on the Campaigns page. It is shown without any personal details.</p>
+      <div class="field"><label>Page title</label><input id="wv-title" maxlength="80" value="${esc(a.title)}" placeholder="Email archive"></div>
+      <div class="field"><label>One line about it <span class="hint">(optional)</span></label><input id="wv-about" maxlength="300" value="${esc(a.about)}"></div>
+      <p class="hint">Archive page: <a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.url)}</a> · <a href="${esc(a.url)}/feed.xml" target="_blank" rel="noopener">RSS feed</a> · <b>${a.campaigns.length}</b> published</p>
+      <p class="hint">A web address that people outside your computer can reach is needed first: see “Public web address of this app” above.</p>
+      <div class="row"><button class="primary" id="wv-save">Save</button></div>`;
+    $('#main').append(el);
+    $('#wv-save', el).onclick = guard(async () => { await api('/archive', 'PUT', { view_link: $('#wv-line', el).checked, view_text: $('#wv-text', el).value, title: $('#wv-title', el).value, about: $('#wv-about', el).value }); toast('Saved'); });
+  }).catch(() => {});
+
+  // ---- two-step sign-in (the admin's own: operators never see it)
+  api('/security').then((sec) => {
+    if (sec.role === 'operator') return;
+    const tf = sec.two_factor, el = document.createElement('div'); el.className = 'card';
+    const done = (msg) => { toast(msg); route(); };
+    const showCodes = (codes, title) => {
+      const m = modal(`<h2>${esc(title)}</h2><p>Save these recovery codes somewhere safe, like a password manager. <b>They are shown only now.</b> Each one signs you in once if you lose your phone.</p>
+        <pre id="tf-codes" style="font-size:17px;line-height:1.8;background:var(--bg2,#1b2130);padding:12px 16px;border-radius:8px;user-select:all">${codes.map(esc).join('\n')}</pre>
+        <div class="row"><button class="primary" id="tf-copy">Copy</button><button id="tf-done">I have saved them</button></div>`);
+      $('#tf-copy', m.el).onclick = async () => { try { await navigator.clipboard.writeText(codes.join('\n')); toast('Copied'); } catch { toast('Select the codes and copy them', true); } };
+      $('#tf-done', m.el).onclick = () => { m.close(); route(); };
+    };
+    const askCode = (title, text, action, path, then) => {
+      const m = modal(`<h2>${esc(title)}</h2><p>${text}</p><div class="field"><label>Code from your app, or a recovery code</label><input id="tf-c" autocomplete="one-time-code" inputmode="numeric" maxlength="12"></div><div class="row"><button class="primary" id="tf-go">${esc(action)}</button><button id="tf-x">Cancel</button></div>`);
+      $('#tf-x', m.el).onclick = m.close;
+      $('#tf-go', m.el).onclick = guard(async () => { const r = await api(path, 'POST', { code: $('#tf-c', m.el).value }); m.close(); then(r); });
+    };
+    el.innerHTML = `<h2>Two-step sign-in ${tf.on ? '<span class="badge ok">On</span>' : ''}</h2>
+      <p>Adds a 6-digit code from an authenticator app (Google Authenticator, Microsoft Authenticator, Authy, 1Password) to the admin password sign-in. A stolen or guessed password is then not enough.</p>
+      ${tf.env_off ? '<p class="hint" style="color:#f59e0b">Two-step sign-in is switched off on the server (<code>MAILPILOT_DISABLE_2FA</code>). Remove that setting to use it again.</p>' : ''}
+      ${!sec.password_set ? '<p class="hint">Set an admin password first (in the Security card above); two-step sign-in adds to it.</p>'
+        : tf.on ? `<p class="hint">You have <b>${tf.recovery_left}</b> recovery code${tf.recovery_left === 1 ? '' : 's'} left. Google sign-in and the operator password are not affected: Google has its own two-step check.</p><div class="row"><button id="tf-new">New recovery codes</button><button id="tf-off" class="danger">Turn off</button></div>`
+        : '<div class="row"><button class="primary" id="tf-on">Set up two-step sign-in</button></div>'}`;
+    $('#main').append(el);
+    $('#tf-on', el)?.addEventListener('click', guard(async () => {
+      const s = await api('/security/2fa/start', 'POST', {});
+      const m = modal(`<h2>Set up two-step sign-in</h2><p><b>1.</b> In your authenticator app choose “add account” and scan this picture.</p>
+        <div style="background:#fff;padding:10px;border-radius:8px;width:fit-content;margin:8px auto">${qrSvg(s.uri, { size: 200, margin: 2 })}</div>
+        <p class="hint" style="text-align:center">Cannot scan? Type this key in the app instead:<br><code style="user-select:all;font-size:15px">${esc(s.secret.replace(/(.{4})/g, '$1 ').trim())}</code></p>
+        <p><b>2.</b> Type the 6-digit code the app now shows.</p><div class="field"><input id="tf-c" autocomplete="one-time-code" inputmode="numeric" maxlength="7" placeholder="123456"></div>
+        <div class="row"><button class="primary" id="tf-go">Turn on</button><button id="tf-x">Cancel</button></div>`);
+      $('#tf-x', m.el).onclick = m.close;
+      $('#tf-go', m.el).onclick = guard(async () => { const r = await api('/security/2fa/enable', 'POST', { code: $('#tf-c', m.el).value }); m.close(); showCodes(r.recovery, 'Two-step sign-in is on'); });
+    }));
+    $('#tf-off', el)?.addEventListener('click', () => askCode('Turn off two-step sign-in', 'Type a current code to confirm it is you.', 'Turn off', '/security/2fa/disable', () => done('Two-step sign-in is off')));
+    $('#tf-new', el)?.addEventListener('click', () => askCode('New recovery codes', 'The old codes stop working. Type a current code to confirm it is you.', 'Make new codes', '/security/2fa/codes', (r) => showCodes(r.recovery, 'Your new recovery codes')));
   }).catch(() => {});
 
   renderGeoCard({ $, esc, api, toast, guard, main, every });

@@ -39,6 +39,8 @@ import { operatorDenied, emailInList, parseEmailList, accessFor, cleanAccess, AD
 import { describe as describeAction, targetName, record as recordActivity, recent as recentActivity, prune as pruneActivity } from './lib/activity.js';
 import { sendingState, isPaused, resumeSending } from './lib/clientguard.js';
 import { scoreSubject, ideasFor, detectGoal, clientInsights, sendCoach, brandName } from './lib/coach.js';
+import * as tfa from './lib/twofactor.js';
+import { archiveSettings, saveArchiveSettings, messageEmail, archivePage, archiveIndex, archiveFeed } from './lib/archive.js';
 import { privacySettings, privacyView, savePrivacy, checkEmail, captchaHtml, captchaOn, captchaToken, verifyCaptcha, recordConsent, recordConfirmation, preferenceLists, savePreferences, exportData, eraseContact } from './lib/privacy.js';
 import { TEMPLATES as SURVEY_TEMPLATES, getSurvey, createSurvey, updateSurvey, setSurveyStatus, deleteSurvey, scaleOf, isValidAnswer, hasFirstQuestion, validateSubmission, saveSubmission, myAnswers, cleanSurvey, cleanTheme as cleanSurveyTheme, tooManyAnonymous, results as surveyResults, exportCsv as surveyCsv, responseCount as surveyResponses, sentCount as surveySent, publicLink, expandSurveyTags, previewBlock as surveyEmailBlock, notOpen as surveysNotOpen, QTYPES as SURVEY_QTYPES } from './lib/surveys.js';
 import * as SP from './lib/surveypage.js';
@@ -676,7 +678,7 @@ route('POST', '/api/preview', ({ body }) => {
 // campaigns
 const campFields = ['name', 'account_id', 'subject', 'subject_b', 'preheader', 'mode', 'html', 'text', 'show_header', 'show_footer', 'track_opens', 'track_clicks', 'ab_auto', 'ab_pct', 'ab_hours', 'send_optimized', 'utm_on', 'utm_source', 'utm_medium', 'utm_campaign', 'reply_mode', 'reply_to'];
 const CAMP_DEF = { show_header: null, show_footer: null, reply_mode: '', reply_to: '', track_opens: 1, track_clicks: 1, mode: 'html', account_id: null, ab_auto: 0, ab_pct: 20, ab_hours: 4, send_optimized: 0, utm_on: 0 };
-route('GET', '/api/campaigns', () => all('SELECT id,name,subject,mode,status,scheduled_at,created_at,sent_at,require_approval,archived,pause_reason FROM campaigns ORDER BY id DESC').map(({ require_approval, ...c }) => ({
+route('GET', '/api/campaigns', () => all('SELECT id,name,subject,mode,status,scheduled_at,created_at,sent_at,require_approval,archived,pause_reason,public_archive FROM campaigns ORDER BY id DESC').map(({ require_approval, ...c }) => ({
   ...c, stats: campaignStats(c.id),
   approval: require_approval ? approvalState(get('SELECT * FROM campaigns WHERE id=?', c.id)) : 'none', approval_new: !!require_approval && hasUnseen(c.id),
 })));
@@ -714,6 +716,14 @@ route('POST', '/api/campaigns/bulk', ({ body }) => {
     }
   });
   return { ok: true, done, skipped };
+});
+route('GET', '/api/archive', ({ ws }) => ({ ...archiveSettings(), url: `${baseUrl().replace(/\/$/, '')}/archive/w${ws}x`, campaigns: all("SELECT id, name, subject, sent_at FROM campaigns WHERE public_archive=1 AND archived=0 ORDER BY COALESCE(sent_at, created_at) DESC") }));
+route('PUT', '/api/archive', ({ body }) => saveArchiveSettings(body));
+route('POST', '/api/campaigns/:id/public', ({ params, body }) => {          // put a sent campaign on the public archive, or take it off
+  const c = need(get('SELECT status FROM campaigns WHERE id=?', params.id), 'Not found');
+  need(!body.on || ['sent', 'sending'].includes(c.status), 'A campaign can be published once it has been sent.');
+  run('UPDATE campaigns SET public_archive=? WHERE id=?', body.on ? 1 : 0, params.id);
+  return { ok: true, on: !!body.on };
 });
 route('POST', '/api/campaigns/:id/archive', ({ params, body }) => {
   const c = need(get('SELECT status FROM campaigns WHERE id=?', params.id), 'Not found');
@@ -2173,12 +2183,14 @@ function authorized(req) {
   if (googleOn()) return isLocalRequest(req.headers, req.socket.remoteAddress) || !!sessionOf(req);
   return isLocalRequest(req.headers, req.socket.remoteAddress);
 }
+const LOGIN_LIMIT = Number(process.env.MAILPILOT_LOGIN_LIMIT) || 8;   // wrong attempts per address in 15 minutes
+const pending2fa = new Map();   // ticket -> { exp, tries }: a password that was right and is waiting for its code
 const fails = new Map(); let globalFails = [];
 function loginBlocked(ip) {
   const t = Date.now(), arr = (fails.get(ip) || []).filter((x) => t - x < 900000);
   globalFails = globalFails.filter((x) => t - x < 900000);
   fails.set(ip, arr);
-  return arr.length >= 8 || globalFails.length >= 60;
+  return arr.length >= LOGIN_LIMIT || globalFails.length >= 60;
 }
 const noteFail = (ip) => { fails.get(ip)?.push(Date.now()); globalFails.push(Date.now()); if (fails.size > 5000) fails.clear(); };
 
@@ -2191,7 +2203,7 @@ const loginPage = (msg = '') => {
 ${g ? GOOGLE_BTN : ''}${pw && g ? '<p style="text-align:center;color:#9aa3b5;margin:14px 0">or</p>' : ''}
 ${pw ? `<form id="f"><input id="p" type="password" autofocus autocomplete="current-password" placeholder="Password" style="width:100%;box-sizing:border-box;padding:11px;border:1px solid #d5d9e2;border-radius:8px;font-size:16px"><p id="e" style="color:#b91c1c;min-height:20px;margin:8px 0">${esc(msg)}</p>
 <button style="width:100%;padding:11px;border:0;border-radius:8px;background:#2563eb;color:#fff;font-size:16px;font-weight:600;cursor:pointer">Sign in</button></form>
-<script>document.getElementById('f').onsubmit=async(e)=>{e.preventDefault();const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:document.getElementById('p').value})});const j=await r.json().catch(()=>({}));if(r.ok)location.href='/';else document.getElementById('e').textContent=j.error||'Sign-in failed';};</script>` : `<p style="color:#b91c1c;min-height:20px;margin:12px 0 0">${esc(msg)}</p>`}`);
+<script>document.getElementById('f').onsubmit=async(e)=>{e.preventDefault();const p=document.getElementById('p'),er=document.getElementById('e');const code=!!window.__t;const r=await fetch(code?'/api/login/2fa':'/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(code?{ticket:window.__t,code:p.value}:{password:p.value})});const j=await r.json().catch(()=>({}));if(j.needs_code){window.__t=j.ticket;p.value='';p.type='text';p.autocomplete='one-time-code';p.inputMode='numeric';p.placeholder='6-digit code';document.querySelector('p').textContent='Open your authenticator app and enter the code for MailPilot. A recovery code also works.';er.textContent='';p.focus();return;}if(j.restart){window.__t=null;p.type='password';p.placeholder='Password';p.value='';}if(r.ok)location.href='/';else er.textContent=j.error||'Sign-in failed';};</script>` : `<p style="color:#b91c1c;min-height:20px;margin:12px 0 0">${esc(msg)}</p>`}`);
 };
 const authMessage = (title, msg) => pageShell2(title, `<h2 style="margin:0 0 8px">${esc(title)}</h2><p style="color:#444">${esc(msg)}</p><p><a href="/login" style="color:#2563eb">← Back to sign in</a></p>`);
 
@@ -2259,9 +2271,29 @@ async function handleAuth(req, res, url) {
     if (loginBlocked(ip)) { send(res, 429, { error: 'Too many attempts. Try again in 15 minutes.' }); return true; }
     const body = safeJson(await readBody(req), {});
     if (!adminHash()) { if (googleOn()) send(res, 400, { error: 'Password sign-in is not turned on. Use “Continue with Google”.' }); else send(res, 200, { ok: true }); return true; }
+    if (checkPw(body.password || '', adminHash()) && tfa.status().on) {                        // right password, but a code from the phone is needed too
+      const ticket = crypto.randomBytes(18).toString('hex');
+      for (const [k, v] of pending2fa) if (v.exp < Date.now()) pending2fa.delete(k);
+      pending2fa.set(ticket, { exp: Date.now() + 300000, tries: 0 });
+      send(res, 200, { ok: false, needs_code: true, ticket }); return true;
+    }
     if (checkPw(body.password || '', adminHash())) { startSession(req, res, '', 'admin'); recordActivity({ who: 'Admin', role: 'admin', action: 'Signed in', detail: ip }); send(res, 200, { ok: true }); return true; }
     if (operatorHash() && checkPw(body.password || '', operatorHash())) { startSession(req, res, '', 'operator'); recordActivity({ who: 'Operator', role: 'operator', action: 'Signed in', detail: ip }); send(res, 200, { ok: true }); return true; }
     noteFail(ip); recordActivity({ who: 'Unknown', role: '', action: 'Failed sign-in attempt', detail: ip }); send(res, 401, { error: 'Wrong password' }); return true;
+  }
+  if (p === '/api/login/2fa' && req.method === 'POST') {
+    if (crossSite()) { send(res, 403, { error: 'Cross-origin request blocked' }); return true; }
+    const ip = clientIp(req);
+    if (loginBlocked(ip)) { send(res, 429, { error: 'Too many attempts. Try again in 15 minutes.' }); return true; }
+    const body = safeJson(await readBody(req), {}), t = pending2fa.get(String(body.ticket || ''));
+    if (!t || t.exp < Date.now()) { send(res, 401, { error: 'That sign-in took too long. Enter your password again.', restart: true }); return true; }
+    if (++t.tries > 5) { pending2fa.delete(body.ticket); noteFail(ip); send(res, 401, { error: 'Too many wrong codes. Enter your password again.', restart: true }); return true; }
+    const how = tfa.verify(body.code);
+    if (!how) { noteFail(ip); recordActivity({ who: 'Unknown', role: '', action: 'Wrong two-step code', detail: ip }); send(res, 401, { error: 'That code is not right. Codes change every 30 seconds, so try the newest one.' }); return true; }
+    pending2fa.delete(body.ticket);
+    startSession(req, res, '', 'admin');
+    recordActivity({ who: 'Admin', role: 'admin', action: how === 'recovery' ? 'Signed in with a recovery code' : 'Signed in with two-step code', detail: ip });
+    send(res, 200, { ok: true, recovery_left: how === 'recovery' ? tfa.status().recovery_left : undefined }); return true;
   }
   if (p === '/api/logout' && req.method === 'POST') {
     const t = cookieOf(req); if (t) sessions.delete(t);
@@ -2284,13 +2316,13 @@ async function handleAuth(req, res, url) {
     return true;
   }
   if (req.method === 'POST' && p.startsWith('/api/security/')) {
-    const what = { '/api/security/password': 'Changed or removed the admin password', '/api/security/google': 'Changed Google sign-in', '/api/security/google/users': 'Changed who may sign in with Google', '/api/security/operators': 'Changed operator access' }[p] || 'Changed security settings';
+    const what = { '/api/security/password': 'Changed or removed the admin password', '/api/security/google': 'Changed Google sign-in', '/api/security/google/users': 'Changed who may sign in with Google', '/api/security/operators': 'Changed operator access', '/api/security/2fa/enable': 'Turned on two-step sign-in', '/api/security/2fa/disable': 'Turned off two-step sign-in', '/api/security/2fa/codes': 'Made new recovery codes' }[p] || 'Changed security settings';
     res.on('finish', () => { if (res.statusCode === 200) audit(req, what); });
   }
   if (p === '/api/security' && req.method === 'GET') {
     const c = googleCfg(), s = sessionOf(req);
     send(res, 200, {
-      password_set: !!adminHash(), managed_by_env: !!envHash, local: isLocalRequest(req.headers, req.socket.remoteAddress), signed_in: !!s, email: s?.email || '', role: 'admin',
+      two_factor: tfa.status(), password_set: !!adminHash(), managed_by_env: !!envHash, local: isLocalRequest(req.headers, req.socket.remoteAddress), signed_in: !!s, email: s?.email || '', role: 'admin',
       clients: listWorkspaces().filter((w) => !w.archived).map((w) => ({ id: w.id, name: w.name, color: w.color })),
       operators: { access: safeJson(getSetting('operator_access', '{}'), {}), password_set: !!operatorHash(), password_env: !!envOpHash, password_possible: !!adminHash(), google: googleOperators().join('\n'), google_env: !!process.env.MAILPILOT_GOOGLE_OPERATORS },
       google: { enabled: googleOn(), client_id: c.id || '', has_secret: !!c.secret, allowed: c.allowed.join('\n'), redirect_uri: googleRedirect(), env: !!process.env.MAILPILOT_GOOGLE_CLIENT_ID,
@@ -2320,6 +2352,28 @@ async function handleAuth(req, res, url) {
     else if (b.action === 'delete') { run('DELETE FROM google_users WHERE email=?', email); revokeSessions(email); }
     send(res, 200, { ok: true }); return true;
   }
+  if (p.startsWith('/api/security/2fa/') && req.method === 'POST') {
+    if (crossSite()) { send(res, 403, { error: 'Cross-origin request blocked' }); return true; }
+    const body = safeJson(await readBody(req), {}), bad = (m) => { send(res, 400, { error: m }); return true; };
+    const st = tfa.status();
+    if (p === '/api/security/2fa/start') {
+      if (!adminHash()) return bad('Set an admin password first. Two-step sign-in adds a code to the password sign-in.');
+      if (st.on) return bad('Two-step sign-in is already on.');
+      const secret = tfa.startSetup();
+      send(res, 200, { secret, uri: tfa.otpauthUri(secret, 'Admin') }); return true;
+    }
+    if (p === '/api/security/2fa/enable') {
+      const codes = tfa.enable(body.code);
+      if (!codes) return bad('That code is not right. Open your authenticator app and type the 6 digits it shows for MailPilot.');
+      send(res, 200, { ok: true, recovery: codes }); return true;
+    }
+    if (p === '/api/security/2fa/disable' || p === '/api/security/2fa/codes') {
+      if (!st.on) return bad('Two-step sign-in is not on.');
+      if (!tfa.verify(body.code)) { noteFail(clientIp(req)); return bad('Type a current code from your app (or a recovery code) to confirm it is you.'); }
+      if (p.endsWith('/disable')) { tfa.disable(); send(res, 200, { ok: true }); return true; }
+      send(res, 200, { ok: true, recovery: tfa.regenerate() }); return true;
+    }
+  }
   if (p === '/api/security/password' && req.method === 'POST') {
     if (crossSite()) { send(res, 403, { error: 'Cross-origin request blocked' }); return true; }
     const body = safeJson(await readBody(req), {});
@@ -2329,7 +2383,7 @@ async function handleAuth(req, res, url) {
     if (stored && !checkPw(body.current || '', stored)) return bad('Your current password is not correct.');
     if (!body.password) { // remove
       if (!stored) return bad('No password is set.');
-      setSetting('admin_password', ''); sessions.clear(); send(res, 200, { ok: true, password_set: false }); return true;
+      setSetting('admin_password', ''); tfa.disable(); sessions.clear(); send(res, 200, { ok: true, password_set: false }); return true;
     }
     if (String(body.password).length < 10) return bad('Use at least 10 characters.');
     setSetting('admin_password', hashPw(String(body.password)));
@@ -2559,6 +2613,8 @@ async function handleSurvey(req, res, url) {
   return notice(s, 'Not found', 'That page does not exist.', 404);
 }
 
+// Web versions of emails run no scripts and cannot post forms; pictures and styles may come from anywhere, as they do in a mail app.
+const WEB_CSP = "default-src 'none'; img-src * data:; style-src 'unsafe-inline' *; font-src * data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 async function handleTracking(req, res, url) {
   let m;
   if ((m = url.pathname.match(/^\/t\/o\/((?:w\d+x)?[a-f0-9]+)\.gif$/))) {
@@ -2584,6 +2640,23 @@ async function handleTracking(req, res, url) {
       fireTrigger('link_click', msg.contact_id, { campaign_id: msg.campaign_id, url: link.url });
     }
     res.writeHead(302, { Location: link.url }); res.end(); return true;
+  }
+  if ((m = url.pathname.match(/^\/v\/((?:w\d+x)?[a-f0-9]+)$/))) {                            // view in browser: the email this person received, as a page
+    const msg = get('SELECT * FROM messages WHERE token=?', m[1]);
+    const built = msg && messageEmail(msg, baseUrl());
+    if (!built) { send(res, 404, pageShell('Not found', '<h2>This email is no longer available</h2>'), 'text/html'); return true; }
+    const body = built.html || `<pre style="font:16px/1.5 system-ui,sans-serif;white-space:pre-wrap;max-width:640px;margin:24px auto;padding:0 16px">${esc(built.text || '')}</pre>`;
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'private, no-store', 'X-Robots-Tag': 'noindex', 'Content-Security-Policy': WEB_CSP, 'Referrer-Policy': 'no-referrer' });
+    res.end(body); return true;
+  }
+  if ((m = url.pathname.match(/^\/archive\/w(\d+)x(?:\/(feed\.xml|\d+))?$/))) {                  // the public archive: only what the admin chose to publish
+    const base = baseUrl(), ws = Number(m[1]);
+    if (!m[2]) { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300', 'Content-Security-Policy': WEB_CSP }); res.end(archiveIndex(base, ws)); return true; }
+    if (m[2] === 'feed.xml') { res.writeHead(200, { 'Content-Type': 'application/rss+xml; charset=utf-8', 'Cache-Control': 'public, max-age=300' }); res.end(archiveFeed(base, ws)); return true; }
+    const page = archivePage(Number(m[2]), base, ws);
+    if (!page) { send(res, 404, pageShell('Not found', '<h2>That email is not published</h2>'), 'text/html'); return true; }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300', 'X-Robots-Tag': 'noindex', 'Content-Security-Policy': WEB_CSP, 'Referrer-Policy': 'no-referrer' });
+    res.end(page.html); return true;
   }
   if ((m = url.pathname.match(/^\/u\/((?:w\d+x)?[a-f0-9]+)(?:\/(data|erase))?$/))) {
     const msg = get('SELECT * FROM messages WHERE token=?', m[1]);
@@ -2654,7 +2727,7 @@ const requestedWs = (req, url) => {
 };
 function pickWorkspace(req, url) {
   const p = url.pathname;
-  const m = p.match(/^\/(?:t\/o|t\/c|u|s|confirm|webhook|r|a|p|i)\/w(\d+)x/) || p.match(/^\/f\/w(\d+)-/);
+  const m = p.match(/^\/(?:t\/o|t\/c|u|v|archive|s|confirm|webhook|r|a|p|i)\/w(\d+)x/) || p.match(/^\/f\/w(\d+)-/);
   if (m) { if (!workspaceExists(Number(m[1]))) throw Object.assign(new Error('Not found'), { status: 404 }); return Number(m[1]); }
   if (p.startsWith('/api/v1/')) { const id = keyWs(req.headers.authorization); return id && workspaceExists(id) ? id : 1; }
   if (!p.startsWith('/api/') || /^\/api\/(security|login|logout|workspaces)(\/|$)/.test(p)) return 1;

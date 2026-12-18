@@ -91,6 +91,11 @@ export function initCampaigns(h) {
       editable(c) ? ['📝 Edit email', () => open(c, 'edit')] : ['🔒 View / rename (locked)', () => open(c, 'edit')],
       c.stats.sent || ['sending', 'sent', 'paused'].includes(c.status) ? ['📊 Analysis', () => go(`#/campaign/${c.id}/analysis`)] : null,
       c.status === 'sending' ? ['⏸ Pause sending', guard(async () => { await api(`/campaigns/${c.id}/pause`, 'POST'); toast('Paused'); load(); })] : null,
+      ['sent', 'sending'].includes(c.status) ? [c.public_archive ? '🌐 Take off the public archive' : '🌐 Publish on the public archive', guard(async () => {
+        await api(`/campaigns/${c.id}/public`, 'POST', { on: !c.public_archive });
+        if (!c.public_archive) { const a = await api('/archive'); try { await navigator.clipboard.writeText(a.url + '/' + c.id); } catch {} toast('Published. The link is copied: anyone with it can read this email.'); } else toast('Taken off the public archive');
+        load();
+      })] : null,
       c.archived ? ['↩ Restore from archive', () => archive(c, false)] : (c.status !== 'sending' ? ['🗄 Archive', () => archive(c, true)] : null),
       c.status !== 'sending' ? ['🗑 Delete…', () => remove(c), true] : null,
     ]);
