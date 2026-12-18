@@ -158,7 +158,9 @@ function createEditor(host, st, opts = {}) {
       <select id="ed-merge"><option value="">＋ Insert personalisation…</option>
         <option value="{{first_name|there}}">First name (fallback “there”)</option><option value="{{last_name}}">Last name</option>
         <option value="{{name}}">Full name</option><option value="{{email}}">Email address</option>
-        <option value="{{unsubscribe_url}}">Unsubscribe link</option></select>
+        <option value="{{unsubscribe_url}}">Unsubscribe link</option>
+        <option value="{{#if tag = vip}}Text only people with the tag vip see.{{#else}}Text everyone else sees.{{/if}}">Show to people with a tag…</option>
+        <option value="{{#if plan = pro}}Text for people whose plan is pro.{{#else}}Text for everyone else.{{/if}}">Show depending on a detail…</option></select>
       <span id="ed-blocks" class="row" style="gap:6px">
         <button class="small" data-b="heading">Heading</button><button class="small" data-b="paragraph">Paragraph</button>
         <button class="small" data-b="bold">Bold</button><button class="small" data-b="link">Link</button>
@@ -1272,11 +1274,16 @@ views.settings = async (op, id) => {
   <button class="primary" id="s-save">Save</button><p class="hint">Data is stored in: <code>${esc(s.data_dir)}</code> — back up this folder to back up everything.</p></div>`;
   api('/webhooks').then((w) => {
     const u = (n) => `${w.base}/webhook/${w.secret}/${n}`;
-    $('#main').insertAdjacentHTML('beforeend', `<div class="card"><h2>Bounce & complaint webhooks</h2><p class="hint" style="margin-top:-6px">If you send through Brevo, SendGrid, Mailgun, ZeptoMail or Amazon SES, tell the provider to report bounces and spam complaints to these addresses so MailPilot can suppress those contacts automatically. They need your <b>public web address</b> above to be reachable from the internet. Keep these links private.</p>
+    $('#main').insertAdjacentHTML('beforeend', `<div class="card"><h2>Bounce & complaint webhooks</h2><p class="hint" style="margin-top:-6px">If you send through Brevo, SendGrid, Mailgun, Postmark, Resend, Mailjet, MailerSend, ZeptoMail or Amazon SES, tell the provider to report bounces and spam complaints to these addresses so MailPilot can suppress those contacts automatically. They need your <b>public web address</b> above to be reachable from the internet. Keep these links private.</p>
       <div class="field"><label>SendGrid → Settings → Mail Settings → Event Webhook (tick Bounced, Dropped, Spam Reports)</label><input readonly value="${esc(u('sendgrid'))}"></div>
       <div class="field"><label>Mailgun → Sending → Webhooks (add “Permanent failure” and “Spam complaints”)</label><input readonly value="${esc(u('mailgun'))}"></div>
       <div class="field"><label>Brevo → Transactional → Settings → Webhooks (tick Hard bounce, Blocked, Invalid email, Spam, Unsubscribed)</label><input readonly value="${esc(u('brevo'))}"></div>
       <div class="field"><label>ZeptoMail → Mail Agent → Webhooks (tick Hard bounce)</label><input readonly value="${esc(u('zeptomail'))}"></div>
+      <div class="field"><label>Postmark → your server → Webhooks (tick Bounce, Spam complaint, Subscription change)</label><input readonly value="${esc(u('postmark'))}"></div>
+      <div class="field"><label>Resend → Webhooks (tick email.bounced and email.complained)</label><input readonly value="${esc(u('resend'))}"></div>
+      <div class="field"><label>Mailjet → Account → Event notifications (bounce, blocked, spam, unsub; use one address for all)</label><input readonly value="${esc(u('mailjet'))}"></div>
+      <div class="field"><label>MailerSend → Domains → Webhooks (hard bounced, soft bounced, spam complaint, unsubscribed)</label><input readonly value="${esc(u('mailersend'))}"></div>
+      <div class="field"><label>Anything else: send <code>{"event":"hard_bounce","email":"person@example.com"}</code> here (events: hard_bounce, soft_bounce, complaint, unsubscribe; a list works too)</label><input readonly value="${esc(u('generic'))}"></div>
       <div class="field"><label>Amazon SES → create an SNS topic for bounces and complaints, subscribe this HTTPS endpoint (it confirms itself)</label><input readonly value="${esc(u('ses'))}"></div></div>`);
   }).catch(() => {});
 
@@ -1430,6 +1437,31 @@ views.settings = async (op, id) => {
       <div class="row"><button class="primary" id="lg-save">Save</button></div>`;
     $('#main').append(el);
     $('#lg-save', el).onclick = guard(async () => { await api('/language', 'PUT', { value: $('#lg-sel', el).value }); toast('Saved'); });
+  }).catch(() => {});
+
+  // ---- how the pages subscribers see look: brand, font, background, own stylesheet
+  api('/page-style').then((g) => {
+    const s = g.style, el = document.createElement('div'); el.className = 'card';
+    el.innerHTML = `<h2>Look of public pages</h2>
+      <p>The unsubscribe, preference, delete-my-data, thank-you and “not found” pages, and the public archive. They wear this client’s brand (logo, name and colour from the Templates page) so subscribers see a page that looks like you.</p>
+      <div><div><label class="mx-opt"><input type="checkbox" id="ps-brand" ${s.brand ? 'checked' : ''}> <span>Use the brand colour and logo</span></label>
+        <label class="mx-opt"><input type="checkbox" id="ps-logo" ${s.show_logo ? 'checked' : ''}> <span>Show the logo (or name) at the top</span></label>
+        <div class="field"><label>Font</label><select id="ps-font">${g.fonts.map((f) => `<option value="${f}" ${s.font === f ? 'selected' : ''}>${{ system: 'Modern (system)', serif: 'Classic (serif)', rounded: 'Friendly (rounded)', mono: 'Typewriter (mono)' }[f] || f}</option>`).join('')}</select></div>
+        <div class="field"><label>Background colour <span class="hint">(empty = a soft wash of your brand colour)</span></label><div class="row"><input type="color" id="ps-bg" value="${s.bg || '#f4f5f8'}"><button type="button" id="ps-bg-clear">Use the brand wash</button></div></div>
+        <div class="field"><label>Corners <span class="hint" id="ps-r-val">${s.radius}px</span></label><input type="range" min="0" max="28" id="ps-r" value="${s.radius}"></div>
+        <div class="field"><label>Small line at the bottom <span class="hint">(optional, for example your address or a thank-you)</span></label><input id="ps-foot" maxlength="200" value="${esc(s.footer)}"></div>
+        <div class="field"><label>Your own CSS <span class="hint">(optional, for designers)</span></label><textarea id="ps-css" rows="4" maxlength="6000" placeholder=".mp-card { border: 2px solid #111 }">${esc(s.custom_css)}</textarea></div></div>
+        <div style="margin-top:12px"><label>Preview</label><iframe id="ps-frame" style="width:100%;height:430px;border:1px solid var(--line);border-radius:10px;background:#fff" sandbox></iframe></div></div>
+      <div class="row"><button class="primary" id="ps-save">Save</button></div>`;
+    $('#main').append(el);
+    let bgSet = !!s.bg;
+    const read = () => ({ brand: $('#ps-brand', el).checked, show_logo: $('#ps-logo', el).checked, font: $('#ps-font', el).value, bg: bgSet ? $('#ps-bg', el).value : '', radius: +$('#ps-r', el).value, footer: $('#ps-foot', el).value, custom_css: $('#ps-css', el).value });
+    let t; const draw = () => { clearTimeout(t); t = setTimeout(guard(async () => { $('#ps-r-val', el).textContent = $('#ps-r', el).value + 'px'; $('#ps-frame', el).srcdoc = (await api('/page-style/preview', 'POST', read())).html; }), 250); };
+    el.addEventListener('input', draw); el.addEventListener('change', draw);
+    $('#ps-bg', el).addEventListener('input', () => { bgSet = true; });
+    $('#ps-bg-clear', el).onclick = () => { bgSet = false; draw(); };
+    $('#ps-save', el).onclick = guard(async () => { await api('/page-style', 'PUT', read()); toast('Saved'); });
+    draw();
   }).catch(() => {});
 
   // ---- two-step sign-in (the admin's own: operators never see it)

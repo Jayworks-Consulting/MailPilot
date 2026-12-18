@@ -390,6 +390,20 @@ A three-pane mailbox: **folders** (with unread counts) on the left, the **messag
 - Automations: welcome/drip series triggered when a contact joins a list
 - Inbox (IMAP) with reply, quick one-off emails, Test Outbox
 
+## Branded public pages
+Settings → General → **Look of public pages**: the unsubscribe, preference, delete-my-data, thank-you and "not found" pages, and the public archive, wear the client's brand (logo or name, and colour, from the Templates → Brand page) on a soft tinted background. You can turn the brand off, hide the logo, pick a font (modern, classic, friendly, typewriter), set the background colour and the corner roundness, add a small line at the bottom (an address or a thank-you), and add your own CSS (for example `.mp-card { border: 2px solid #111 }`; the page is a `.mp-card` with `.mp-btn` buttons). A live preview updates as you change things. Your CSS cannot load other files or close the style block.
+
+## Conditional content in emails
+Show a block only to the people it is for, in the subject, the email body (HTML or text) and text messages:
+
+```
+{{#if tag = vip}} Thanks for being a VIP. {{#elseif plan = pro}} Ready for the next step? {{#else}} Join us. {{/if}}
+```
+A condition is one or more tests joined by `and` / `or` (`and` binds tighter; no brackets). A test is a field on its own (is it filled in?), or a field and a comparison: `=`, `is`, `is not`, `!=`, `contains`, `not contains`, `starts with`, `ends with`, `>`, `>=`, `<`, `<=`, `is empty`, `is set`. `tag` means "has this tag" and `list` means "is on a list with this name". Capitals do not matter and numbers compare as numbers. Blocks can sit inside each other up to 5 deep. In the editor, **＋ Insert personalisation…** has two ready-made examples. An email whose conditions cannot be read (for example a missing `{{/if}}`) is flagged in the editor's checks, cannot be sent, and the message says what is wrong. This is a fixed set of comparisons, not a scripting language.
+
+## More bounce sources
+Settings → Integrations lists an address for each provider that can report bounces, complaints and unsubscribes: SendGrid, Mailgun, Brevo, ZeptoMail, Amazon SES and now **Postmark, Resend, Mailjet and MailerSend**. For anything else there is a **generic address** (`{"event":"hard_bounce","email":"person@example.com"}`; events `hard_bounce`, `soft_bounce`, `complaint`, `unsubscribe`; a list works too) and the API call `POST /api/v1/bounces` with the same body, so your own system can report what happened to an address. Hard bounces and complaints stop the address; soft bounces are counted (see Soft bounces).
+
 ## Languages for public pages
 Settings → General → **Language of public pages** sets the language of everything your subscribers see that you did not write yourself: the unsubscribe, preference, download-my-data and delete-my-data pages, signup forms (field names, button and small print), the public archive and its RSS feed, "not found" pages, and the standard words in an email footer and in the "view in browser" line. Choose **English, Français, Español, Português, Deutsch, العربية** (right to left), **Hausa, Yorùbá** or **Igbo**, or **match each visitor's browser**, which falls back to English. Email footers cannot know a reader's browser, so with "match each visitor" they stay in English. Anything you wrote (subjects, email bodies, form titles, a footer wording you changed, a button label you chose) is never translated. MailPilot's own screens stay in English. Hausa, Yorùbá and Igbo were written without a native reviewer and are marked **draft**: please have a speaker read them before relying on them. To add a language, add a block to `lib/i18n.js`; a test checks that every language has every word.
 

@@ -42,6 +42,8 @@ import { scoreSubject, ideasFor, detectGoal, clientInsights, sendCoach, brandNam
 import * as tfa from './lib/twofactor.js';
 import { atRisk, stoppedBySoft } from './lib/softbounce.js';
 import * as texts from './lib/texts.js';
+import { handlers as apiHandlers } from './lib/apiV1.js';
+import { renderPage, pageStyle, savePageStyle, samplePage, brandNow, FONTS as PAGE_FONTS } from './lib/pagestyle.js';
 import { t as tr, pageLang, dirOf, languageSetting, saveLanguage, languageList } from './lib/i18n.js';
 import { recentTransactional } from './lib/transactional.js';
 import { archiveSettings, saveArchiveSettings, messageEmail, archivePage, archiveIndex, archiveFeed } from './lib/archive.js';
@@ -212,6 +214,9 @@ route('GET', '/api/settings', () => ({
   base_url: baseUrl(), company_address: getSetting('company_address'), alert_email: getSetting('alert_email'), data_dir: DATA_DIR, port: PORT,
 }));
 // the unsubscribe footer added to every marketing email: the wording of the link, whether your address shows, how it looks
+route('GET', '/api/page-style', () => ({ style: pageStyle(), brand: brandNow(), fonts: Object.keys(PAGE_FONTS) }));
+route('PUT', '/api/page-style', ({ body }) => ({ style: savePageStyle(body), brand: brandNow(), fonts: Object.keys(PAGE_FONTS) }));
+route('POST', '/api/page-style/preview', ({ body }) => ({ html: samplePage(body, languageSetting() === 'auto' ? 'en' : languageSetting()) }));
 route('GET', '/api/language', () => ({ value: languageSetting(), languages: languageList() }));
 route('PUT', '/api/language', ({ body }) => { try { saveLanguage(body.value); } catch (e) { throw Object.assign(new Error(e.message), { status: 400 }); } return { value: languageSetting(), languages: languageList() }; });
 route('GET', '/api/footer', () => footerSettings());
@@ -1767,6 +1772,17 @@ function unsubscribeEmail(email, reason) {
   run("UPDATE contacts SET status='unsubscribed' WHERE email=? AND status='subscribed'", email);
   suppress(email, reason);
 }
+/** The words a custom sender uses, turned into what MailPilot does. Returns false for a word it does not know. */
+function reportBounce(event, email, token) {
+  const ev = String(event || '').toLowerCase().replace(/[\s-]/g, '_');
+  if (['hard_bounce', 'bounce', 'hard'].includes(ev)) handleProviderEvent('bounce', email, token, true);
+  else if (['soft_bounce', 'soft', 'blocked'].includes(ev)) handleProviderEvent('bounce', email, token, false);
+  else if (['complaint', 'spam', 'spam_complaint'].includes(ev)) handleProviderEvent('complaint', email, token);
+  else if (['unsubscribe', 'unsubscribed', 'unsub'].includes(ev)) handleProviderEvent('unsub', email);
+  else return false;
+  return true;
+}
+apiHandlers.reportBounce = reportBounce;
 function handleProviderEvent(kind, email, token, hard = true) {
   email = String(email || '').trim().toLowerCase();
   if (!email) return;
@@ -1776,7 +1792,7 @@ function handleProviderEvent(kind, email, token, hard = true) {
 }
 
 async function handleWebhook(req, res, url) {
-  const m = url.pathname.match(/^\/webhook\/((?:w\d+x)?[a-f0-9]+)\/(sendgrid|mailgun|ses|zeptomail|brevo|twilio)$/);
+  const m = url.pathname.match(/^\/webhook\/((?:w\d+x)?[a-f0-9]+)\/(sendgrid|mailgun|ses|zeptomail|brevo|postmark|resend|mailjet|mailersend|generic|twilio)$/);
   if (!m) return false;
   if (m[1] !== webhookSecret() || req.method !== 'POST') { send(res, 403, { error: 'Forbidden' }); return true; }
   let payload;
@@ -1793,6 +1809,48 @@ async function handleWebhook(req, res, url) {
       // Twilio: a reply from a phone (From + Body, SmsStatus=received) or a delivery report (MessageSid + MessageStatus). The secret in the address is what proves it is Twilio.
       if (payload.MessageStatus && !(payload.SmsStatus === 'received')) texts.handleStatus(payload.MessageSid, payload.MessageStatus, payload.ErrorCode);
       else if (payload.From) texts.handleReply(payload.From, payload.Body);
+    } else if (m[2] === 'postmark') {
+      // Postmark: { RecordType: 'Bounce' | 'SpamComplaint' | 'SubscriptionChange', Type, Email | Recipient, Metadata: { token }, Tag }
+      for (const e of [].concat(payload.Records || payload)) {
+        const kind = String(e?.RecordType || '').toLowerCase(), type = String(e?.Type || e?.TypeCode || '').toLowerCase().replace(/[\s_-]/g, ''), email = e?.Email || e?.Recipient;
+        const tok = e?.Metadata?.token || /^mp-([a-f0-9]+)$/i.exec(String(e?.Tag || ''))?.[1] || null;
+        if (kind === 'spamcomplaint' || ['spamcomplaint', 'spamnotification'].includes(type)) handleProviderEvent('complaint', email, tok);
+        else if (kind === 'subscriptionchange') { if (e.SuppressSending && /hardbounce|spamcomplaint/i.test(String(e.SuppressionReason || ''))) handleProviderEvent(/spam/i.test(e.SuppressionReason) ? 'complaint' : 'bounce', email, tok, true); else if (e.SuppressSending) handleProviderEvent('unsub', email); }
+        else if (kind === 'bounce') {
+          if (['hardbounce', 'bademailaddress', 'manuallydeactivated'].includes(type)) handleProviderEvent('bounce', email, tok, true);
+          else if (['softbounce', 'transient', 'dnserror', 'blocked', 'smtpapierror', 'unknown'].includes(type)) handleProviderEvent('bounce', email, tok, false);
+          else if (type === 'unsubscribe') handleProviderEvent('unsub', email);
+        }
+      }
+    } else if (m[2] === 'resend') {
+      // Resend: { type: 'email.bounced' | 'email.complained', data: { to: [...], bounce: { type: 'Permanent' | 'Transient' | 'Undetermined' }, tags: { token } } }
+      for (const e of [].concat(payload)) {
+        const type = String(e?.type || '').toLowerCase(), d = e?.data || {}, tags = d.tags || {}, tok = (Array.isArray(tags) ? tags.find((x) => x?.name === 'token')?.value : tags.token) || null;
+        const who = [].concat(d.to || d.email || []).map((x) => (typeof x === 'string' ? x : x?.email)).filter(Boolean);
+        for (const r of who) {
+          if (type === 'email.bounced') handleProviderEvent('bounce', r, tok, String(d.bounce?.type || d.bounce_type || 'Permanent').toLowerCase() === 'permanent');
+          else if (type === 'email.complained') handleProviderEvent('complaint', r, tok);
+        }
+      }
+    } else if (m[2] === 'mailjet') {
+      // Mailjet: one event or a list: { event: 'bounce' | 'blocked' | 'spam' | 'unsub', email, hard_bounce: true, CustomID }
+      for (const e of [].concat(payload)) {
+        const ev = String(e?.event || '').toLowerCase(), tok = e?.CustomID || e?.customid || null;
+        if (ev === 'bounce') handleProviderEvent('bounce', e.email, tok, e.hard_bounce === true || e.hard_bounce === 'true');
+        else if (ev === 'blocked') handleProviderEvent('bounce', e.email, tok, false);
+        else if (ev === 'spam') handleProviderEvent('complaint', e.email, tok);
+        else if (ev === 'unsub') handleProviderEvent('unsub', e.email);
+      }
+    } else if (m[2] === 'mailersend') {
+      // MailerSend: { type: 'activity.hard_bounced' | 'activity.soft_bounced' | 'activity.spam_complaint' | 'activity.unsubscribed', data: { email: { recipient: { email } } } }
+      const type = String(payload?.type || '').toLowerCase(), email = payload?.data?.email?.recipient?.email || payload?.data?.recipient?.email;
+      if (type === 'activity.hard_bounced') handleProviderEvent('bounce', email, null, true);
+      else if (type === 'activity.soft_bounced') handleProviderEvent('bounce', email, null, false);
+      else if (type === 'activity.spam_complaint') handleProviderEvent('complaint', email, null);
+      else if (type === 'activity.unsubscribed') handleProviderEvent('unsub', email);
+    } else if (m[2] === 'generic') {
+      // anything else: { event: 'hard_bounce' | 'soft_bounce' | 'complaint' | 'unsubscribe', email, token? }, or a list of them
+      for (const e of [].concat(Array.isArray(payload) ? payload : payload.events || payload)) reportBounce(e?.event || e?.type, e?.email, e?.token);
     } else if (m[2] === 'brevo') {
       // Brevo: one event per request, or a list: { event: 'hard_bounce' | 'blocked' | 'invalid_email' | 'spam' | 'unsubscribed' | …, email, tags: ['mp-<token>'] }
       for (const e of [].concat(Array.isArray(payload) ? payload : payload.events || payload)) {
@@ -2580,7 +2638,7 @@ route('GET', '/api/campaigns/:id/analytics', ({ params }) => {
 
 // ---------- public tracking endpoints ----------
 const GIF = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
-const pageShell = (title, body, lang = 'en') => `<!doctype html><html lang="${lang}" dir="${dirOf(lang)}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><body style="font-family:system-ui,Arial;max-width:480px;margin:12vh auto;padding:0 20px;color:#222;text-align:center">${body}</body>`;
+const pageShell = (title, body, lang = 'en') => renderPage({ title, body, lang });
 
 function unsubscribe(m) {
   emit('unsub', { contact_id: m.contact_id, campaign_id: m.campaign_id, source: 'link' });
@@ -2759,7 +2817,7 @@ async function handleTracking(req, res, url) {
         <div style="text-align:center;margin-top:14px"><button name="action" value="save" style="font-size:16px;padding:10px 22px;border:0;border-radius:6px;background:#2563eb;color:#fff;cursor:pointer">${w('prefs.save')}</button></div>
         <div style="text-align:center;margin-top:12px"><button name="action" value="all" style="font-size:14px;padding:6px 12px;border:0;background:none;color:#b91c1c;text-decoration:underline;cursor:pointer">${w('prefs.all')}</button></div></form>${own}`);
     }
-    return page(tr(L, 'unsub.title'), `<h2>${w('unsub.ask')}</h2><form method="post"><button style="font-size:16px;padding:10px 22px;border:0;border-radius:6px;background:#2563eb;color:#fff;cursor:pointer">${w('unsub.yes')}</button></form>${who && (ps.pref_export || ps.pref_erase) ? `<p style="font-size:14px;color:#555;margin-top:22px">${w('own.label')} ${[ps.pref_export ? `<a href="${me}/data">${w('own.download')}</a>` : '', ps.pref_erase ? `<a href="${me}/erase">${w('own.delete')}</a>` : ''].filter(Boolean).join(' · ')}</p>` : ''}`);
+    return page(tr(L, 'unsub.title'), `<h2>${w('unsub.ask')}</h2><form method="post"><button class="mp-btn">${w('unsub.yes')}</button></form>${who && (ps.pref_export || ps.pref_erase) ? `<p style="font-size:14px;color:#555;margin-top:22px">${w('own.label')} ${[ps.pref_export ? `<a href="${me}/data">${w('own.download')}</a>` : '', ps.pref_erase ? `<a href="${me}/erase">${w('own.delete')}</a>` : ''].filter(Boolean).join(' · ')}</p>` : ''}`);
   }
   return false;
 }
