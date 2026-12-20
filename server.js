@@ -327,7 +327,7 @@ route('GET', '/api/diagnostics', ({ allowed }) => {
   }
   let ver = ''; try { ver = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'package.json'), 'utf8')).version; } catch { /* unknown */ }
   const url = baseUrl(), bk = backupStatus();
-  return { version: ver || 'unknown', node: process.version, platform: `${process.platform} ${process.arch}`, uptime: fmt(process.uptime()), data_dir: DATA_DIR, data_mb: Math.max(0.1, Math.round(bytes / 1048576 * 10) / 10), clients: live.length, contacts, queued, sent_24h: sent24, public_url: url, public_ok: !/localhost|127\.0\.0\.1|\[::1\]/i.test(url), protected: !!(adminHash() || googleOn()), encrypted: !!keyInfo()?.on, backup_last: bk?.last_day || '', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone };
+  return { source_url: SOURCE_URL, version: ver || 'unknown', node: process.version, platform: `${process.platform} ${process.arch}`, uptime: fmt(process.uptime()), data_dir: DATA_DIR, data_mb: Math.max(0.1, Math.round(bytes / 1048576 * 10) / 10), clients: live.length, contacts, queued, sent_24h: sent24, public_url: url, public_ok: !/localhost|127\.0\.0\.1|\[::1\]/i.test(url), protected: !!(adminHash() || googleOn()), encrypted: !!keyInfo()?.on, backup_last: bk?.last_day || '', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone };
 });
 route('PUT', '/api/settings', ({ body }) => {
   if (body.base_url !== undefined) setSetting('base_url', body.base_url.trim().replace(/\/$/, ''));
@@ -2379,8 +2379,10 @@ function loginBlocked(ip) {
 const noteFail = (ip) => { fails.get(ip)?.push(Date.now()); globalFails.push(Date.now()); if (fails.size > 5000) fails.clear(); };
 
 const GOOGLE_BTN = `<a href="/auth/google" style="display:flex;align-items:center;justify-content:center;gap:10px;padding:11px;border:1px solid #d5d9e2;border-radius:8px;background:#fff;color:#1c2230;font-size:16px;font-weight:600;text-decoration:none"><svg width="18" height="18" viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.5 5.4 2.6 13.2l7.9 6.1C12.4 13.6 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 3-2.3 5.5-4.8 7.2l7.5 5.8c4.4-4.1 7.1-10.1 7.1-17.5z"/><path fill="#FBBC05" d="M10.5 28.7a14.5 14.5 0 0 1 0-9.4l-7.9-6.1a24 24 0 0 0 0 21.6l7.9-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.5-5.8c-2.1 1.4-4.9 2.3-8.4 2.3-6.3 0-11.6-4.1-13.5-9.8l-7.9 6.1C6.500 42.600 14.600 48 24 48z"/></svg>Continue with Google</a>`;
+// The AGPL asks that people using MailPilot over a network can get its source. Running a changed version? Point this at your code.
+const SOURCE_URL = /^https?:\/\//i.test(process.env.MAILPILOT_SOURCE_URL || '') ? process.env.MAILPILOT_SOURCE_URL : 'https://github.com/olumidebbng/MailPilot';
 const pageShell2 = (title, inner) => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>
-<body style="font-family:system-ui,Arial,sans-serif;background:#f5f6f8;margin:0;display:grid;place-items:center;min-height:100vh;color:#1c2230"><div style="background:#fff;padding:28px;border-radius:12px;width:min(92vw,360px);box-shadow:0 6px 30px rgba(0,0,0,.12)">${inner}</div></body>`;
+<body style="font-family:system-ui,Arial,sans-serif;background:#f5f6f8;margin:0;display:grid;place-items:center;min-height:100vh;color:#1c2230"><div style="background:#fff;padding:28px;border-radius:12px;width:min(92vw,360px);box-shadow:0 6px 30px rgba(0,0,0,.12)">${inner}<p style="margin:18px 0 0;text-align:center;font-size:12px;color:#9aa3b5">Open source (AGPL-3.0) · <a href="${esc(SOURCE_URL)}" style="color:#6b7385" rel="noreferrer" target="_blank">Source code</a></p></div></body>`;
 const loginPage = (msg = '') => {
   const pw = !!adminHash(), g = googleOn();
   return pageShell2('MailPilot — sign in', `<h2 style="margin:0 0 4px">✉ MailPilot</h2><p style="margin:0 0 16px;color:#6b7385">${pw && g ? 'Sign in to continue.' : pw ? 'Enter the admin password.' : 'Sign in with your Google account.'}</p>

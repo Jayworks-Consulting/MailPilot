@@ -1,6 +1,40 @@
-# MailPilot — free bulk email sender
+# MailPilot: open-source email marketing you run yourself
 
-Campaigns (Mailchimp-style), automations (ActiveCampaign-style) and a mail client/inbox (Thunderbird-style) in one free app that runs on your own computer.
+Campaigns, automations, signup forms, surveys, SMS/WhatsApp and an inbox in one app, on your own computer or server. No per-contact fees, and your lists stay with you.
+
+- **Email:** block builder, HTML or plain text, A/B tests, conditional content, scheduling and client approval.
+- **Audience:** lists, tags, segments, import with a dry run, list insights, preference centre, consent records.
+- **Delivery:** you send through your own SMTP or provider account. Domain checks, link testing, per-provider results, warm-up and automatic safety stops.
+- **For agencies:** a separate database per client, limited operator access, branded pages and client reports.
+- **Connects:** REST API, webhooks, Zapier, and an MCP server for AI assistants.
+- **Languages:** public pages in nine languages (Hausa, Yoruba and Igbo are drafts).
+
+**Where it stops:** MailPilot does not deliver mail itself, so inbox placement depends on your sending service and domain setup. It runs as one server process with SQLite and has not been load-tested with very large lists.
+
+## Quick start
+
+You need [Node.js](https://nodejs.org) 22.13 or newer.
+
+```
+git clone https://github.com/olumidebbng/MailPilot.git
+cd MailPilot
+npm ci --omit=dev
+node server.js
+```
+
+Then open http://localhost:3417. To practise without sending anything, add a **Test mode (sandbox)** account, or make a **Practice client** on the Clients page.
+
+**On a server:** [HOSTING.md](HOSTING.md) covers Render, Fly.io and any VPS with Docker (the Docker Compose route is written but not yet tested). **For a colleague:** [COLLEAGUE-SETUP.md](COLLEAGUE-SETUP.md).
+
+## Need it installed for you?
+
+Installation, hosting setup, domain authentication (SPF, DKIM, DMARC), moving your contacts over and training are available as a paid service. [Open an issue](https://github.com/olumidebbng/MailPilot/issues/new) titled **Installation help** to ask. Issues are public, so do not put passwords, contact lists or other private details in one.
+
+## Licence
+
+MailPilot is free software under the **GNU Affero General Public License v3.0** (see [LICENSE](LICENSE)). You may use, change and share it. If you change it and let other people use it over a network, you must offer them your changed source code; set `MAILPILOT_SOURCE_URL` so the "Source code" link points to it. It comes with no warranty. You are responsible for emailing only people who agreed to hear from you.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) to help, and [SECURITY.md](SECURITY.md) to report a vulnerability.
 
 ## Terms used in MailPilot
 
@@ -27,7 +61,7 @@ MailPilot uses the same words as other email marketing and automation tools:
 | **Deliverability** | Whether email reaches the inbox: authentication (SPF, DKIM, DMARC), blocklists, bounce and complaint rates. |
 
 ## Start it
-Double-click **start.bat** (or run `node server.js`). It opens http://localhost:3417. Needs Node.js 22.13+.
+Run `npm ci --omit=dev` once, then double-click **start.bat** (Windows), **start.command** (Mac), or run `node server.js`. It opens http://localhost:3417. Needs Node.js 22.13+.
 
 ## First 5 minutes
 1. **Settings → Add account.** Pick Gmail/Outlook/etc. (use an *app password*) or **Test mode (sandbox)** to practise — nothing is really sent; see results under **Inbox → Test Outbox**.

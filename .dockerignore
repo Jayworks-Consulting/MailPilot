@@ -12,3 +12,4 @@ How to Add Sending Account.txt
 *.bat
 run-hidden.vbs
 .env
+*.ics

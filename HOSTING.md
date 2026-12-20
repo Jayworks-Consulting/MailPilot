@@ -37,7 +37,7 @@ After you are online, open **Settings → Go online (hosting) → Test email por
 
 Everything you need to do yourself (accounts, card, passwords) is marked ✋.
 
-1. ✋ **Put MailPilot's code on GitHub.** Create a free account at github.com, install *GitHub Desktop*, add the MailPilot folder as a new repository and publish it as **Private**. The included `.gitignore` keeps your `data` folder and the loose `Client Details.txt` out. **Never upload your data folder or any file containing passwords.**
+1. ✋ **Get your own copy on GitHub.** Create a free account at github.com and press **Fork** on the MailPilot repository. **Never upload your data folder or any file containing passwords** (the included `.gitignore` keeps the `data` folder out).
 2. ✋ Create an account at **render.com** and connect your GitHub.
 3. Click **New → Blueprint** and pick your MailPilot repository. Render reads `render.yaml` and creates the service plus a **1 GB disk** for your clients' data.
 4. ✋ When asked for **MAILPILOT_ADMIN_PASSWORD**, type a long password (10+ characters). This is how you sign in online.
@@ -111,7 +111,7 @@ Good for a quick demo only. Links stop working whenever your computer is off, an
 ## Keeping your data safe
 
 - **Backups:** MailPilot saves a copy of every client's data daily (the last 7 are kept), and you can download everything as one file. The daily copies sit on the same disk as your data, so **download one regularly and keep it somewhere private**. It contains your sending-account passwords.
-- **Passwords inside MailPilot:** sending-account passwords are stored in the database as typed (like any desktop mail app). Use **app passwords / API keys**, keep the admin password strong, and never share a backup.
+- **Passwords inside MailPilot:** sending-account passwords are stored encrypted, but anyone who has both the data and its key can read them. Use **app passwords / API keys**, keep the admin password strong, and never share a backup.
 - **One copy only:** never run two copies of MailPilot at once.
 - **Client data:** you hold your clients' customer lists. Their consent rules (GDPR/NDPR, CAN-SPAM) apply, so keep a short written agreement with each client.
 
