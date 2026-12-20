@@ -283,3 +283,23 @@ test('their data export shows the text consent, and erasing removes the texts', 
   const sent = (await J(await api('GET', '/api/texts/campaigns'))).find((c) => c.name === 'Go');
   assert.equal((await J(await api('GET', '/api/texts/campaigns/' + sent.id))).recent.length, 1, 'their message is gone, the other person’s stays');
 });
+
+test('a large text campaign is queued in batches, is not finished early, and completes after an interruption', async () => {
+  const { people } = { people: Array.from({ length: 2500 }, (_, i) => ({ id: 100000 + i, email: `b${i}@x.com`, phone: '+234803' + String(1000000 + i), sms_status: 'subscribed' })) };
+  const id = T.saveCampaign(null, { name: 'Big', channel: 'sms', body: 'Sale', audience: { all: true } });
+  const r = T.startCampaign(id, () => people);
+  assert.equal(r.queued, 2500);
+  const count = () => db.get('SELECT COUNT(*) n FROM text_messages WHERE campaign_id=?', id).n;
+  const row = () => db.get('SELECT * FROM text_campaigns WHERE id=?', id);
+  assert.equal(count(), 1000, 'only the first batch holds up the request');
+  assert.equal(row().queuing, 1);
+  for (let i = 0; i < 100 && row().queuing; i++) await new Promise((done) => setTimeout(done, 20));
+  assert.deepEqual([count(), row().total, row().queuing], [2500, 2500, 0]);
+  // as if the server had stopped halfway
+  db.run('DELETE FROM text_messages WHERE campaign_id=? AND id > (SELECT MIN(id) + 999 FROM text_messages WHERE campaign_id=?)', id, id);
+  db.run('UPDATE text_campaigns SET queuing=1 WHERE id=?', id);
+  await T.processTexts({ resolve: () => people, at: new Date(2026, 0, 5, 3, 0) });   // at night: queues, sends nothing
+  for (let i = 0; i < 100 && row().queuing; i++) await new Promise((done) => setTimeout(done, 20));
+  assert.equal(count(), 2500, 'everyone once');
+  assert.equal(row().status, 'sending');
+});
