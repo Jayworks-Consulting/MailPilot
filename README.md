@@ -47,7 +47,7 @@ node server.js
 
 Then open http://localhost:3417. To practise without sending anything, add a **Test mode (sandbox)** account, or make a **Practice client** on the Clients page.
 
-**On a server:** [HOSTING.md](HOSTING.md) covers Render, Fly.io and any VPS with Docker (the Docker Compose route is written but not yet tested). **For a colleague:** [COLLEAGUE-SETUP.md](COLLEAGUE-SETUP.md).
+**On a server:** [HOSTING.md](HOSTING.md) covers Render, Fly.io and any VPS with Docker (for Docker on your own server, follow the step-by-step [SERVER-GUIDE.md](SERVER-GUIDE.md)). **For a colleague:** [COLLEAGUE-SETUP.md](COLLEAGUE-SETUP.md).
 
 ## Need it installed for you?
 
