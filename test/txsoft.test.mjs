@@ -130,6 +130,15 @@ test('a provider\'s "soft bounce" report is counted, shown in the list, and does
   assert.equal((await contact('bob@example.com')).status, 'bounced');
 });
 
+test('the Kudi SMS report address takes JSON or form fields, and needs the secret', async () => {
+  const wh = await (await api(admin, 'GET', '/api/webhooks')).json();
+  const post = (secret, body, type) => fetch(`${base}/webhook/${secret}/kudisms`, { method: 'POST', headers: { 'Content-Type': type }, body });
+  assert.equal((await post(wh.secret, JSON.stringify({ status: 'DELIVRD', data: { recipient: '2348000000000' } }), 'application/json')).status, 200);
+  assert.equal((await post(wh.secret, 'status=DELIVRD&data%5Brecipient%5D=2348000000000', 'application/x-www-form-urlencoded')).status, 200);
+  assert.equal((await post('deadbeef', '{}', 'application/json')).status, 403);
+  assert.equal((await api(admin, 'POST', '/api/texts/delivery-reports', {})).status, 400, 'refused without a public https address');
+});
+
 test('the library: one soft bounce is only counted; the limit stops the address; an open in between resets the count', async () => {
   child.kill(); await new Promise((r) => setTimeout(r, 600));
   const d = await import('../lib/db.js');

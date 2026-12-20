@@ -1836,6 +1836,11 @@ route('GET', '/api/webhooks', () => ({ base: baseUrl(), secret: webhookSecret() 
 // ---------- text messages: SMS and WhatsApp ----------
 const textErr = (e) => { throw Object.assign(new Error(e.message), { status: e.status || 400 }); };
 const textHook = () => `${baseUrl().replace(/\/$/, '')}/webhook/${webhookSecret()}/twilio`;
+const kudiHook = () => textHook().replace(/twilio$/, 'kudisms');
+route('POST', '/api/texts/delivery-reports', async () => {
+  need(/^https:\/\/(?!localhost|127\.)/i.test(kudiHook()), 'Delivery reports need MailPilot online at a public https address. See Settings → Hosting & backup.');
+  try { return await texts.registerKudiReports(kudiHook()); } catch (e) { textErr(e); }
+});
 route('GET', '/api/texts/settings', () => ({ ...texts.textSettingsView(), webhook: textHook(), ready: { sms: texts.channelReady('sms'), whatsapp: texts.channelReady('whatsapp') } }));
 route('PUT', '/api/texts/settings', ({ body }) => { try { texts.saveTextSettings(body); } catch (e) { textErr(e); } webhookSecret(); return { ...texts.textSettingsView(), webhook: textHook(), ready: { sms: texts.channelReady('sms'), whatsapp: texts.channelReady('whatsapp') } }; });
 route('POST', '/api/texts/test', async ({ body }) => { try { return await texts.sendSingle({ to: body.to, body: body.body || 'Test message from MailPilot.', channel: body.channel === 'whatsapp' ? 'whatsapp' : 'sms', baseUrl: baseUrl(), secret: getSetting('webhook_secret') }); } catch (e) { textErr(e); } });
@@ -1889,11 +1894,19 @@ function handleProviderEvent(kind, email, token, hard = true) {
 }
 
 async function handleWebhook(req, res, url) {
-  const m = url.pathname.match(/^\/webhook\/((?:w\d+x)?[a-f0-9]+)\/(sendgrid|mailgun|ses|zeptomail|brevo|postmark|resend|mailjet|mailersend|generic|twilio)$/);
+  const m = url.pathname.match(/^\/webhook\/((?:w\d+x)?[a-f0-9]+)\/(sendgrid|mailgun|ses|zeptomail|brevo|postmark|resend|mailjet|mailersend|generic|twilio|kudisms)$/);
   if (!m) return false;
   if (m[1] !== webhookSecret() || req.method !== 'POST') { send(res, 403, { error: 'Forbidden' }); return true; }
   let payload;
-  try { const raw = await readBody(req); payload = m[2] === 'twilio' ? Object.fromEntries(new URLSearchParams(raw)) : JSON.parse(raw); } catch { send(res, 400, { error: 'Bad JSON' }); return true; }
+  try {
+    const raw = await readBody(req);
+    if (m[2] === 'twilio') payload = Object.fromEntries(new URLSearchParams(raw));
+    // Kudi SMS does not say how it encodes its reports: accept JSON, or form fields such as data[recipient]
+    else if (m[2] === 'kudisms' && !raw.trim().startsWith('{')) {
+      payload = { data: {} };
+      for (const [k, v] of new URLSearchParams(raw)) { const inner = /^data\[(\w+)\]$/.exec(k); if (inner) payload.data[inner[1]] = v; else if (k !== 'data') payload[k] = v; }
+    } else payload = JSON.parse(raw);
+  } catch { send(res, 400, { error: 'Bad JSON' }); return true; }
   try {
     if (m[2] === 'sendgrid') {
       for (const e of Array.isArray(payload) ? payload : [payload]) {
@@ -1906,6 +1919,8 @@ async function handleWebhook(req, res, url) {
       // Twilio: a reply from a phone (From + Body, SmsStatus=received) or a delivery report (MessageSid + MessageStatus). The secret in the address is what proves it is Twilio.
       if (payload.MessageStatus && !(payload.SmsStatus === 'received')) texts.handleStatus(payload.MessageSid, payload.MessageStatus, payload.ErrorCode);
       else if (payload.From) texts.handleReply(payload.From, payload.Body);
+    } else if (m[2] === 'kudisms') {
+      texts.handleKudiReport(payload);
     } else if (m[2] === 'postmark') {
       // Postmark: { RecordType: 'Bounce' | 'SpamComplaint' | 'SubscriptionChange', Type, Email | Recipient, Metadata: { token }, Tag }
       for (const e of [].concat(payload.Records || payload)) {

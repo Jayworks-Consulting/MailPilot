@@ -23,6 +23,7 @@ const fake = http.createServer((req, res) => {
     const form = req.url.includes('Messages.json') ? Object.fromEntries(new URLSearchParams(raw)) : JSON.parse(raw || '{}');
     seen.push({ url: req.url, auth: req.headers.authorization, form });
     const to = String(form.To || form.to || '');
+    if (req.url === '/api/callback') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify(form.token === 'kudi-key' ? { status: 'success' } : { status: 'error', error_code: '100', msg: 'Token provided is invalid.' })); }
     if (req.url === '/api/sms') {   // Kudi SMS answers 200 and puts the outcome in the body
       const err = { '0002': '107', '0003': '109', '0004': '100' }[String(form.recipients).slice(-4)];
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -324,4 +325,20 @@ test('Kudi SMS: sends in its format, reads its error codes, and cannot do WhatsA
   await assert.rejects(send('+2348012340003'), (e) => !e.permanent && /code 109/.test(e.message), 'no credit is tried again');
   await assert.rejects(send('+2348012340004'), (e) => e.permanent && !e.suppress, 'a wrong key is not the number’s fault');
   await assert.rejects(T.sendSingle({ to: '+2348012340077', body: 'x', channel: 'whatsapp' }), (e) => e.status === 409);
+});
+
+test('Kudi SMS delivery reports: registered, and matched by ID or by number', async () => {
+  T.saveTextSettings({ provider: 'kudisms', kudisms: { api_key: 'kudi-key', sender_id: 'MailPilot' } });
+  seen.length = 0;
+  await T.registerKudiReports('https://mail.example.test/webhook/abc/kudisms');
+  assert.deepEqual(seen[0].form, { token: 'kudi-key', url: 'https://mail.example.test/webhook/abc/kudisms' });
+  const sent = async () => { await T.sendSingle({ to: '+2348012340088', body: 'report me' }); return db.get('SELECT id, provider_id p FROM text_messages ORDER BY id DESC'); };
+  const state = (id) => db.get('SELECT status s, error e FROM text_messages WHERE id=?', id);
+  const first = await sent(), second = await sent();
+  assert.equal(T.handleKudiReport({ status: 'DELIVRD', api_reference: first.p, data: { recipient: '2348012340088' } }), true);
+  assert.deepEqual([state(first.id).s, state(second.id).s], ['delivered', 'sent'], 'the ID wins over the number');
+  assert.equal(T.handleKudiReport({ status: 'UNKNOWN', data: { recipient: '2348012340088' } }), false);
+  assert.equal(T.handleKudiReport({ status: 'UNDELIVRD', api_reference: 'SOMETHING_ELSE', data: { recipient: '2348012340088', description: 'Recipient is on DND' } }), true);
+  assert.deepEqual([state(second.id).s, state(second.id).e], ['failed', 'Not delivered: Recipient is on DND']);
+  assert.equal(T.handleKudiReport({ status: 'DELIVRD', data: { recipient: '2349999999999' } }), false, 'a number we never texted');
 });
