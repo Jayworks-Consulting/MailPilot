@@ -2,6 +2,7 @@
 // bulk actions, snooze, replies with Cc and signatures, undo-send, and settings for all of it.
 import { createMenu, createAsk } from './ui.js';
 import { createWriter, compose } from './writer.js';
+import { senderFields } from './sender.js';
 
 export function initInbox(h) {
   const { $, $$, esc, toast, guard, api, modal, main, every, nav, store, cache, views, ws, loadRefs, readFile, fileKb, debounce } = h;
@@ -330,13 +331,16 @@ export function initInbox(h) {
           <div class="field"><label>To <span class="hint">(separate with commas)</span></label><input id="mc-to" data-nodraft list="mc-dl" value="${esc(init.to)}" autocomplete="off"><datalist id="mc-dl"></datalist></div></div>
         <div class="row" style="margin:-4px 0 6px"><button class="small ghost" id="mc-ccb" ${init.cc || init.bcc ? 'hidden' : ''}>＋ Cc / Bcc</button></div>
         <div class="two" id="mc-cc" ${init.cc || init.bcc ? '' : 'hidden'}><div class="field"><label>Cc</label><input id="mc-cc-i" data-nodraft value="${esc(init.cc)}"></div><div class="field"><label>Bcc <span class="hint">(hidden from everyone else)</span></label><input id="mc-bcc" data-nodraft value="${esc(init.bcc)}"></div></div>
+        <div id="mc-sender"></div>
         <div class="field"><label>Subject</label><input id="mc-sub" data-nodraft value="${esc(init.subject)}"></div><div id="mc-w"></div>
         <div class="field" style="margin-top:10px"><label>Attachments <span class="hint">(optional)</span></label><input type="file" id="mc-files" multiple></div>
         <div class="row" style="margin-top:12px"><button class="primary" id="mc-send">Send</button><button id="mc-x">Discard</button><span class="hint" id="mc-st"></span></div>`, { wide: true });
       const st = { ...init };
       const w = createWriter($('#mc-w', m.el), { source: st.source, rich: st.rich, toast, ask, fields: () => [], onChange: (v) => { st.source = v; save(); }, onRich: (r) => { st.rich = r; save(); }, onFocusMode: () => {} });
       const save = debounce(() => { try { localStorage.setItem(key, JSON.stringify({ ...st, from: +$('#mc-from', m.el).value, to: $('#mc-to', m.el).value, cc: $('#mc-cc-i', m.el).value, bcc: $('#mc-bcc', m.el).value, subject: $('#mc-sub', m.el).value })); $('#mc-st', m.el).textContent = 'Draft saved'; } catch {} }, 700);
-      m.el.addEventListener('input', save); $('#mc-from', m.el).addEventListener('change', save);
+      const drawSender = () => senderFields($('#mc-sender', m.el), accs.find((a) => a.id === +$('#mc-from', m.el).value), st, save);
+      drawSender();
+      m.el.addEventListener('input', save); $('#mc-from', m.el).addEventListener('change', () => { drawSender(); save(); });
       $('#mc-ccb', m.el).onclick = (e) => { e.target.hidden = true; $('#mc-cc', m.el).hidden = false; $('#mc-cc-i', m.el).focus(); };
       $('#mc-fresh', m.el)?.addEventListener('click', () => { try { localStorage.removeItem(key); } catch {} m.close(); composeMail({ ...o, restore: {} }); });
       $('#mc-x', m.el).onclick = () => { if ((st.source || '').trim().length > 40 && !confirm('Throw this message away?')) return; try { localStorage.removeItem(key); } catch {} m.close(); };
@@ -347,7 +351,7 @@ export function initInbox(h) {
         if (!$('#mc-sub', m.el).value.trim() && !confirm('Send without a subject?')) return;
         const attachments = []; for (const f of [...$('#mc-files', m.el).files]) attachments.push({ name: f.name, type: f.type, data: await readFile(f) });
         const src = w.get(), c = compose(src, !!st.rich, { footer: false });
-        const payload = { account_id: +$('#mc-from', m.el).value, to, cc: $('#mc-cc-i', m.el).value.trim(), bcc: $('#mc-bcc', m.el).value.trim(), subject: $('#mc-sub', m.el).value, mode: c.mode, html: c.mode === 'html' ? c.html : '', text: c.text, compose: true, in_reply_to: o.in_reply_to || '', references: o.references || '', attachments };
+        const payload = { account_id: +$('#mc-from', m.el).value, to, cc: $('#mc-cc-i', m.el).value.trim(), bcc: $('#mc-bcc', m.el).value.trim(), subject: $('#mc-sub', m.el).value, mode: c.mode, html: c.mode === 'html' ? c.html : '', text: c.text, compose: true, from_addr: st.from_addr || '', headers: st.headers || '', in_reply_to: o.in_reply_to || '', references: o.references || '', attachments };
         const snapshot = { ...st, source: src, from: payload.account_id, to, cc: payload.cc, bcc: payload.bcc, subject: payload.subject };
         m.close(); sendLater(payload, snapshot, o, key);
       });

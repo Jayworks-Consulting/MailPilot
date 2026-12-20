@@ -2,6 +2,7 @@
 //   trigger (what starts it) -> steps (email, wait, tag, list, stop) -> if/else branches that split and rejoin
 // Click a box to change it, drag the grip to move it, press + between boxes to add one, watch the numbers on each box.
 import { createMenu } from './ui.js';
+import { senderFields, extraFroms } from './sender.js';
 
 export function initAutomations(h) {
   const { $, $$, esc, toast, guard, api, modal, main, go, dt, pct, every, nav, store, cache, views, createEditor, templatePicker, replyBox, fileKb, readFile, ask, loadClassic } = h;
@@ -328,7 +329,7 @@ export function initAutomations(h) {
       const el = e.target, n = cur();
       if (el.dataset.t !== undefined) { const t = a.config.triggers[+el.dataset.i], k = el.dataset.t; t[k] = ['list_id', 'campaign_id', 'offset_days', 'survey_id', 'min_score', 'max_score'].includes(k) ? (el.value === '' ? null : +el.value) : el.value; return touch(); }
       if (el.dataset.g !== undefined) { const g = a.config.goals[+el.dataset.i], k = el.dataset.g; g[k] = k === 'list_id' ? +el.value || null : el.value; return touch(); }
-      if (el.id === 'a-acc') { a.account_id = +el.value; return touch(); }
+      if (el.id === 'a-acc') { a.account_id = +el.value; dropForeignFroms(a); return touch(); }
       if (el.id === 'a-re') { a.config.reenroll = el.checked; return touch(false); }
       if (!n) return;
       if (el.dataset.f) { n[el.dataset.f] = el.classList.contains('mini') ? Math.max(0, +el.value || 0) : el.value; return touch(); }
@@ -348,7 +349,7 @@ export function initAutomations(h) {
       if (b.id === 'fl-test' && n) {
         const to = $('#fl-to').value.trim(); if (!to) return toast('Type an email address first.', true); store.set('testTo', to);
         if (!a.account_id) return toast('Choose a sending account in Settings first.', true);
-        const r = await api('/send-test', 'POST', { account_id: a.account_id, to, mode: n.mode, subject: n.subject, preheader: n.preheader || '', html: n.html || '', text: n.text || '' });
+        const r = await api('/send-test', 'POST', { account_id: a.account_id, to, mode: n.mode, subject: n.subject, preheader: n.preheader || '', html: n.html || '', text: n.text || '', from_addr: n.from_addr, headers: n.headers });
         return toast('Test sent to ' + (r.sent ?? 1) + ' address(es)');
       }
       if (b.id === 'a-enr') { clearTimeout(timer); await persist(); const r = await api(`/automations/${a.id}/enroll-existing`, 'POST'); toast(`${r.enrolled} ${r.enrolled === 1 ? 'contact' : 'contacts'} added`); st = await api(`/automations/${a.id}/stats`); draw(); return inspector(); }
@@ -384,9 +385,16 @@ export function initAutomations(h) {
     every(() => { if (dragging || document.activeElement?.closest?.('#fl-insp')) return; api(`/automations/${a.id}/stats`).then((s) => { st = s; draw(); }).catch(() => {}); }, 8000);
   };
 
+  // after the sending account changes, a step must not keep a From address the new account does not have
+  function dropForeignFroms(a) {
+    const have = extraFroms(cache.accounts.find((x) => x.id === a.account_id)).map((f) => f.email);
+    const walk = (list) => { for (const n of list || []) { if (n.from_addr && !have.includes(n.from_addr)) n.from_addr = ''; walk(n.yes); walk(n.no); } };
+    walk(a.flow);
+  }
+
   // ------------------------------------------------------------ writing the email of a step
   function emailModal(a, s, done) {
-    const m = modal(`<h2>Email</h2><div id="ed"></div><div class="field" style="margin-top:12px"><label>Replies</label><div id="s-rp"></div></div><div class="field" style="margin-top:12px"><label>Attachments</label><div id="s-att"></div><input type="file" id="s-file" multiple><div class="hint" id="s-msg"></div></div>
+    const m = modal(`<h2>Email</h2><div id="ed"></div><div class="field" style="margin-top:12px"><label>Replies</label><div id="s-rp"></div></div><div id="s-from" style="margin-top:12px"></div><div class="field" style="margin-top:12px"><label>Attachments</label><div id="s-att"></div><input type="file" id="s-file" multiple><div class="hint" id="s-msg"></div></div>
       <div class="row" style="margin-top:14px"><button id="sl">🧩 Start from a template</button><button class="primary" id="sk">Done</button></div>`);
     s.mode ||= 'text'; s.html ??= ''; s.text ??= '';
     const ed = createEditor($('#ed', m.el), s, { chooser: true });
@@ -397,6 +405,7 @@ export function initAutomations(h) {
     };
     const paintRp = () => { $('#s-rp', m.el).innerHTML = replyBox(s.reply_mode, s.reply_to, 'srp'); $$('input[name="srp"]', m.el).forEach((r) => r.onchange = () => { s.reply_mode = r.value; s.reply_to = ''; paintRp(); }); $('#srp-to', m.el).oninput = (e) => { s.reply_to = e.target.value; }; };
     paintRp(); drawAtt();
+    senderFields($('#s-from', m.el), cache.accounts.find((x) => x.id === a.account_id), s);
     $('#s-file', m.el).onchange = guard(async (e) => {
       const msg = $('#s-msg', m.el); msg.textContent = 'Uploading…';
       try { for (const f of [...e.target.files]) { const r = await api('/attachments', 'POST', { scope: 'automation', owner_id: a.id, name: f.name, type: f.type, data: await readFile(f) }); s.attach_ids = [...(s.attach_ids || []), r.id]; } e.target.value = ''; msg.textContent = 'Added.'; drawAtt(); }

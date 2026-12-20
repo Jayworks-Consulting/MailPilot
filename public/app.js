@@ -19,6 +19,7 @@ import { initSettings } from './settings.js';
 import { initHome } from './home.js';
 import { renderGeoCard } from './geo.js';
 import { createCodeEditor, BOILERPLATE } from './htmleditor.js';
+import { senderFields, extraFroms } from './sender.js';
 import { createWriter, compose, readSource, stripMarker, isWriterHtml } from './writer.js';
 
 // ---------- tiny helpers ----------
@@ -1209,7 +1210,8 @@ const classicAutomation = async (id) => {
     bind();
   };
 
-  const pull = () => { a.name = $('#a-name').value; a.account_id = +$('#a-acc').value; a.active = $('#a-act').checked; a.config.reenroll = $('#a-re').checked; };
+  const pull = () => { a.name = $('#a-name').value; a.account_id = +$('#a-acc').value;
+    { const have = extraFroms(cache.accounts.find((x) => x.id === a.account_id)).map((f) => f.email); for (const s of a.steps) if (s.from_addr && !have.includes(s.from_addr)) s.from_addr = ''; } a.active = $('#a-act').checked; a.config.reenroll = $('#a-re').checked; };
   function bind() {
     $$('input.mini').forEach((el) => el.oninput = () => { if (el.dataset.k) a.steps[el.dataset.i][el.dataset.k] = +el.value; else if (el.dataset.r) a.steps[el.dataset.i].rule[el.dataset.r] = +el.value; });
     $$('[data-rule]').forEach((el) => el.onchange = () => { pull(); const s = a.steps[el.dataset.rule]; s.rule = { kind: el.value }; render(); });
@@ -1247,7 +1249,7 @@ const classicAutomation = async (id) => {
 
   function stepModal(i) {
     const s = a.steps[i];
-    const m = modal(`<h2>Email (step ${i + 1})</h2><div id="ed"></div><div class="field" style="margin-top:12px"><label>Replies</label><div id="s-rp"></div></div><div class="field" style="margin-top:12px"><label>Attachments</label><div id="s-att"></div><input type="file" id="s-file" multiple><div class="hint" id="s-msg">Sent with this email to everyone who reaches it. Up to 10 MB per file.</div></div><div class="row" style="margin-top:14px"><button class="primary" id="sk">Done</button><button id="sl">🧩 Load starter</button></div>`, { wide: true });
+    const m = modal(`<h2>Email (step ${i + 1})</h2><div id="ed"></div><div class="field" style="margin-top:12px"><label>Replies</label><div id="s-rp"></div></div><div id="s-from" style="margin-top:12px"></div><div class="field" style="margin-top:12px"><label>Attachments</label><div id="s-att"></div><input type="file" id="s-file" multiple><div class="hint" id="s-msg">Sent with this email to everyone who reaches it. Up to 10 MB per file.</div></div><div class="row" style="margin-top:14px"><button class="primary" id="sk">Done</button><button id="sl">🧩 Load starter</button></div>`, { wide: true });
     const ed = createEditor($('#ed', m.el), s);
     const drawAtt = async () => {
       const all = await api(`/attachments?scope=automation&owner_id=${a.id}`).catch(() => []), mine = all.filter((f) => (s.attach_ids || []).includes(f.id));
@@ -1256,6 +1258,7 @@ const classicAutomation = async (id) => {
     };
     const paintRp = () => { $('#s-rp', m.el).innerHTML = replyBox(s.reply_mode, s.reply_to, 'srp'); $$('input[name="srp"]', m.el).forEach((r) => r.onchange = () => { s.reply_mode = r.value; s.reply_to = ''; paintRp(); }); $('#srp-to', m.el).oninput = (e) => { s.reply_to = e.target.value; }; };
     paintRp();
+    senderFields($('#s-from', m.el), cache.accounts.find((x) => x.id === a.account_id), s);
     drawAtt();
     $('#s-file', m.el).onchange = guard(async (e) => {
       const msg = $('#s-msg', m.el); msg.textContent = 'Uploading…';
@@ -1286,12 +1289,15 @@ function composeModal(prefill = {}) {
   const st = { mode: 'html', subject: prefill.subject || '', html: '', text: prefill.text || '', preheader: '' };
   const m = modal(`<h2>Send an email</h2><div class="two"><div class="field"><label>From</label><select id="q-acc">${cache.accounts.map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></div><div class="field"><label>To</label><input id="q-to" value="${esc(prefill.to || '')}" placeholder="name@example.com"></div></div><div id="ed"></div>
     <div class="field" style="margin-top:10px"><label>Replies</label><div id="q-rp"></div></div>
+    <div id="q-from" style="margin-top:10px"></div>
     <div class="field" style="margin-top:10px"><label>Attachments <span class="hint">(optional, up to 5 files)</span></label><input type="file" id="q-files" multiple></div>
     <div class="row" style="margin-top:14px"><button class="primary" id="q-send">Send</button><button id="q-x">Cancel</button></div>`, { wide: true });
   if (prefill.text) st.mode = 'text';
   createEditor($('#ed', m.el), st, { onChange: () => {} });
   const paintQ = () => { $('#q-rp', m.el).innerHTML = replyBox(st.reply_mode, st.reply_to, 'qrp'); $$('input[name="qrp"]', m.el).forEach((r) => r.onchange = () => { st.reply_mode = r.value; st.reply_to = ''; paintQ(); }); $('#qrp-to', m.el).oninput = (e) => { st.reply_to = e.target.value; }; };
   paintQ();
+  const drawFrom = () => senderFields($('#q-from', m.el), cache.accounts.find((a) => a.id === +$('#q-acc', m.el).value), st);
+  drawFrom(); $('#q-acc', m.el).onchange = drawFrom;
   $('#q-x', m.el).onclick = m.close;
   $('#q-send', m.el).onclick = guard(async () => { const attachments = []; for (const f of [...$('#q-files', m.el).files]) attachments.push({ name: f.name, type: f.type, data: await readFile(f) }); const r = await api('/send-single', 'POST', { account_id: +$('#q-acc', m.el).value, to: $('#q-to', m.el).value, ...st, attachments, in_reply_to: prefill.in_reply_to }); toast(`Sent to ${r.sent} address(es)`); m.close(); });
 }
@@ -1614,7 +1620,7 @@ views.settings = async (op, id) => {
         <pre class="code">curl -X POST ${esc(base)}/api/v1/send \\
   -H "Authorization: Bearer YOUR_KEY" -H "Content-Type: application/json" \\
   -d '{"to":"ada@example.com","template":"Order receipt","data":{"order_number":"1042","total":"£59.00","receipt_url":"https://shop.example/r/1042"}}'</pre>
-        <p class="hint">Make the email on the <b>Templates</b> page and put <code>{{order_number}}</code>, <code>{{total}}</code>… where your values go. Instead of a template you can send <code>subject</code> with <code>html</code> or <code>text</code>. Optional: <code>account</code> (name or number), <code>reply_to</code>, and <code>idempotency_key</code> so a retry never sends twice. Values are made safe for HTML; names ending in <code>_url</code> must be full web addresses.</p>
+        <p class="hint">Make the email on the <b>Templates</b> page and put <code>{{order_number}}</code>, <code>{{total}}</code>… where your values go. Add <code>"from"</code> (one of the account’s From addresses) or <code>"headers": {"X-Order": "1042"}</code> if you need them. Instead of a template you can send <code>subject</code> with <code>html</code> or <code>text</code>. Optional: <code>account</code> (name or number), <code>reply_to</code>, and <code>idempotency_key</code> so a retry never sends twice. Values are made safe for HTML; names ending in <code>_url</code> must be full web addresses.</p>
         <div id="tx-log" class="hint">Loading recent sends…</div>
         <h3 style="font-size:15px;margin:18px 0 6px">Use with Claude and other AI assistants <span class="hint">— MCP</span></h3>
         <p class="hint" style="margin-top:-2px">Lets an assistant look up contacts, add or tag them, read campaign results, count how many people a set of rules reaches and send a single email, using one of the keys above. It sees only this client and <b>cannot send a campaign to a list</b>. Add this to the assistant's MCP settings (for Claude Desktop: <i>claude_desktop_config.json</i>), replacing <code>YOUR_KEY</code>:</p>

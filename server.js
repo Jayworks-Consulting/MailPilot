@@ -880,25 +880,25 @@ async function sendOne(accId, to, tpl) {
   const files = [...decodeUploads(tpl.attachments), ...(tpl.campaign_id ? storedFiles('campaign', Number(tpl.campaign_id)) : [])];
   checkReply(tpl);
   const rp = replyOf(tpl, acc);
+  checkFrom(acc, tpl.from_addr);
+  const sender = senderFor(acc, tpl.from_addr), extra = parseHeaders(tpl.headers);
   if (tpl.compose) {                                                  // a normal email from the inbox, not a campaign: one message for everyone
     const list = (v) => String(v || '').split(/[,;\s]+/).filter(Boolean), cc = list(tpl.cc), bcc = list(tpl.bcc);
     need(cc.every(isEmail) && bcc.every(isEmail), 'One of the Cc or Bcc addresses is not valid.'); need(recipients.length + cc.length + bcc.length <= 50, 'Please send to 50 people or fewer at once.');
     const built = buildEmail(tpl, { ...contact, email: recipients[0] }, { preview: true, address: '', noReply: rp.noReply, personal: true });
     const clean = (v) => String(v || '').split(/\s+/).filter((x) => /^<[^<>\r\n\s]{1,250}>$/.test(x)).join(' ');
     const irt = clean(tpl.in_reply_to) ? { 'In-Reply-To': clean(tpl.in_reply_to), References: clean(tpl.references) || clean(tpl.in_reply_to) } : undefined;
-    const params = { to: recipients, cc, bcc, subject: built.subject, html: built.html, text: built.text, attachments: files, replyTo: rp.replyTo, headers: { ...irt, ...rp.headers } };
-    await sendMail(acc, params);
+    const params = { to: recipients, cc, bcc, subject: built.subject, html: built.html, text: built.text, attachments: files, replyTo: rp.replyTo, headers: { ...extra, ...irt, ...rp.headers } };
+    await sendMail(sender, params);
     let copy = false;
     if (wantsSentCopy(acc)) {
       try {
-        const raw = await rawMessage({ from: fromHeader(acc), to: recipients, cc, bcc, keepBcc: true, subject: built.subject, html: built.html || undefined, text: built.text, attachments: files, replyTo: rp.replyTo || undefined, headers: params.headers, date: new Date() });
+        const raw = await rawMessage({ from: fromHeader(sender), to: recipients, cc, bcc, keepBcc: true, subject: built.subject, html: built.html || undefined, text: built.text, attachments: files, replyTo: rp.replyTo || undefined, headers: params.headers, date: new Date() });
         copy = await withImap(acc, async (c) => { const l = await c.list(), f = l.find((x) => x.specialUse === '\\Sent') || l.find((x) => /^sent/i.test(x.path)); if (!f) return false; await c.append(f.path, raw, ['\\Seen']); return true; });
       } catch (e) { console.error('[sent copy]', e.message); }
     }
     return { ok: true, sent: recipients.length + cc.length + bcc.length, copy };
   }
-  checkFrom(acc, tpl.from_addr);
-  const sender = senderFor(acc, tpl.from_addr), extra = parseHeaders(tpl.headers);
   for (const r of recipients) {
     const built = buildEmail(tpl, { ...contact, email: r }, { preview: true, address: getSetting('company_address'), noReply: rp.noReply });
     const irt = /^<[^<>\r\n\s]{1,250}>$/.test(String(tpl.in_reply_to || '')) ? { 'In-Reply-To': tpl.in_reply_to, References: tpl.in_reply_to } : undefined;
@@ -918,6 +918,11 @@ route('POST', '/api/send-single', async ({ body }) => {
 const flowOf = (a) => { const f = configOf(a).flow; if (f) return { flow: f, legacy: false }; const d = decompileSteps(safeJson(a.steps, [])); return d ? { flow: d.flow, legacy: true } : { flow: null, legacy: true }; };
 const autoOut = (a) => ({ ...a, ...flowOf(a), steps: safeJson(a.steps, []), config: { ...configOf(a), triggers: triggersOf(a) }, active: !!a.active, enrolled: get("SELECT COUNT(*) n FROM enrollments WHERE automation_id=?", a.id).n, completed: get("SELECT COUNT(*) n FROM enrollments WHERE automation_id=? AND status='completed'", a.id).n, sent: get("SELECT COUNT(*) n FROM messages WHERE automation_id=? AND status='sent'", a.id).n });
 route('GET', '/api/automations', () => all('SELECT * FROM automations ORDER BY id DESC').map(autoOut));
+// a step may only use a From address that the automation's sending account lists
+function checkStepSenders(steps, accountId) {
+  const acc = accountId ? get('SELECT * FROM accounts WHERE id=?', accountId) : null;
+  for (const s of steps) if (s.from_addr) checkFrom(acc, s.from_addr);
+}
 // the first "someone joins a list" trigger is mirrored into trigger_list_id (older code and backups read it)
 const mainList = (cfg) => cfg.triggers.find((t) => t.type === 'list_join')?.list_id || null;
 // steps (and the flow they came from) from what the editor sent
@@ -928,6 +933,7 @@ function buildSteps(body, cfg) {
 route('POST', '/api/automations', ({ body }) => {
   const cfg = cleanConfig(body.config || { triggers: body.trigger_list_id ? [{ type: 'list_join', list_id: body.trigger_list_id }] : [] });
   const { steps } = buildSteps(body, cfg);
+  checkStepSenders(steps, body.account_id);
   return { id: Number(run('INSERT INTO automations(name,account_id,trigger_list_id,active,steps,config,created_at) VALUES(?,?,?,?,?,?,?)',
     need(body.name?.trim(), 'Name required'), body.account_id || null, mainList(cfg), 0, JSON.stringify(steps), JSON.stringify(cfg), now()).lastInsertRowid) };
 });
@@ -935,6 +941,7 @@ route('PUT', '/api/automations/:id', ({ params, body }) => {
   const cur = need(get('SELECT * FROM automations WHERE id=?', params.id), 'Not found');
   const cfg = cleanConfig(body.config || { triggers: triggersOf(cur), goals: configOf(cur).goals });
   const { steps, map } = buildSteps(body, cfg);
+  checkStepSenders(steps, body.account_id);
   const before = safeJson(cur.steps, []), oldOwner = configOf(cur).flow ? compileFlow(configOf(cur).flow).owner : decompileSteps(before)?.owner;
   run('UPDATE automations SET name=?, account_id=?, trigger_list_id=?, active=?, steps=?, config=? WHERE id=?', need(String(body.name || '').trim(), 'Give the automation a name.'), body.account_id || null, mainList(cfg), body.active ? 1 : 0, JSON.stringify(steps), JSON.stringify(cfg), params.id);
   if (map && oldOwner) remapEnrollments(cur.id, oldOwner, map); // people part-way through stay on the same step even if steps were added or removed before it

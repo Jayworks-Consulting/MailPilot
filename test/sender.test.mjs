@@ -64,3 +64,39 @@ test('a campaign and its test send use the chosen address and headers', async ()
   const got = await call('GET', `/api/campaigns/${copy.id}`);
   assert.deepEqual([got.from_addr, got.headers], ['support@acme.test', 'X-Campaign-Group: spring']);
 });
+
+test('automation steps, one-off emails and the API can use them too', async () => {
+  const acc = (await call('GET', '/api/accounts'));
+  const id = (acc[0] || Object.values(acc).find((a) => a?.id)).id;
+  const step = { type: 'email', mode: 'text', subject: 'Auto', text: 'hi', from_addr: 'support@acme.test', headers: 'X-Step: one' };
+  assert.equal((await call('POST', '/api/automations', { name: 'bad', account_id: id, steps: [{ ...step, from_addr: 'boss@acme.test' }] })).status, 400);
+  assert.equal((await call('POST', '/api/automations', { name: 'bad', account_id: id, steps: [{ ...step, headers: 'Bcc: x@y.com' }] })).status, 400);
+  const before = emails().length;
+  const auto = await call('POST', '/api/automations', { name: 'A', account_id: id, flow: [{ id: 'e1', ...step }], config: { triggers: [{ type: 'tag_added', tag: 'go' }] } });
+  assert.equal(auto.status, 200);
+  const got = await call('GET', '/api/automations');
+  const saved = Object.values(got).find((a) => a?.name === 'A');
+  assert.equal((await call('PUT', `/api/automations/${saved.id}`, { name: 'A', account_id: id, flow: saved.flow, config: saved.config, active: true })).status, 200);
+  await call('POST', '/api/contacts', { email: 'bo@example.test', tags: 'go' });
+  const mail = await waitFor(() => emails().find((e) => /^Subject: Auto/m.test(e)));
+  assert.match(mail, /^From: Acme Support <support@acme\.test>/m);
+  assert.match(mail, /^X-Step: one/m);
+
+  for (const compose of [false, true]) {
+    const subject = compose ? 'Composed' : 'Single';
+    assert.equal((await call('POST', '/api/send-single', { account_id: id, to: 'me@example.test', mode: 'text', subject, text: 'x', compose, from_addr: 'support@acme.test', headers: 'X-Single: yes' })).status, 200);
+    const one = await waitFor(() => emails().find((e) => new RegExp(`^Subject: ${subject}`, 'm').test(e)));
+    assert.match(one, /^From: Acme Support <support@acme\.test>/m);
+    assert.match(one, /^X-Single: yes/m);
+  }
+  assert.ok(emails().length > before);
+
+  const key = (await call('POST', '/api/keys', { name: 'k' })).key;
+  const send = async (extra) => fetch(base + '/api/v1/send', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key }, body: JSON.stringify({ to: 'api@example.test', subject: 'Via API', text: 'x', ...extra }) });
+  assert.equal((await send({ from: 'boss@acme.test' })).status, 400);
+  assert.equal((await send({ headers: { 'X-A': 'one\r\nBcc: x@y.com' } })).status, 400);
+  assert.equal((await send({ from: 'Support@acme.test', headers: { 'X-Order': '1042' } })).status, 200);
+  const viaApi = await waitFor(() => emails().find((e) => /^Subject: Via API/m.test(e)));
+  assert.match(viaApi, /^From: Acme Support <support@acme\.test>/m);
+  assert.match(viaApi, /^X-Order: 1042/m);
+});
