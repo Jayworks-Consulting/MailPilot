@@ -39,7 +39,7 @@ While a very large import or campaign start is running, the app does not answer 
 You need [Node.js](https://nodejs.org) 22.13 or newer.
 
 ```
-git clone https://github.com/olumidebbng/MailPilot.git
+git clone https://github.com/Jayworks-Consulting/MailPilot.git
 cd MailPilot
 npm ci --omit=dev
 node server.js
