@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
 import { keyInfo, exportKey } from './lib/secrets.js';
-import { inRoot, sealSecret, sealStoredSecrets, sealBackupFiles, db, all, get, run, tx, now, getSetting, setSetting, suppress, unsuppress, outboxDir, closeAllDbs, maintenance, DATA_DIR, activeWorkspaces, currentWs, inWorkspace, workspaceExists, listWorkspaces, createWorkspace, updateWorkspace, updateWorkspaceMeta, deleteWorkspace, workspaceDb } from './lib/db.js';
+import { inRoot, sealSecret, sealStoredSecrets, sealBackupFiles, db, all, get, run, tx, now, getSetting, setSetting, suppress, unsuppress, outboxDir, closeAllDbs, maintenance, DATA_DIR, activeWorkspaces, currentWs, inWorkspace, workspaceExists, listWorkspaces, createWorkspace, updateWorkspace, updateWorkspaceMeta, deleteWorkspace, workspaceDb, breathe } from './lib/db.js';
 import { checkDomain, verifyMany } from './lib/deliverability.js';
 import { scanAll, applyBounce } from './lib/bounces.js';
 import { checkTargets } from './lib/blocklist.js';
@@ -120,7 +120,8 @@ export const IMPORT_MODES = {
 };
 const ROLLBACK = new Error('dry run');
 
-function importContacts({ csv, listId, newListName, tags, mode = 'add', dryRun = false }) {
+const IMPORT_BATCH = 300;   // rows saved between two chances to answer other requests
+async function importContacts({ csv, listId, newListName, tags, mode = 'add', dryRun = false }) {
   mode = Object.prototype.hasOwnProperty.call(IMPORT_MODES, mode) ? mode : 'add';
   const rows = parseCSV(csv);
   if (!rows.length) throw new Error('No rows found. Paste a list of emails or a CSV with an "email" column.');
@@ -142,14 +143,13 @@ function importContacts({ csv, listId, newListName, tags, mode = 'add', dryRun =
   const res = { mode, dryRun: !!dryRun, rows: rows.length, added: 0, updated: 0, invalid: 0, duplicates: 0, skippedUnsubscribed: 0, skippedExisting: 0, suppressed: 0, blocked: 0, unsubscribed: 0, blocklisted: 0, removed: 0, notFound: 0, blockedSamples: [], invalidSamples: [], problems: [] };
   const problem = (row, email, reason) => { if (res.problems.length < 1000) res.problems.push({ row, email, reason }); };
   const priv = privacySettings();
-  const sup = new Set(all('SELECT email FROM suppressions').map((r) => r.email.toLowerCase()));
+  // asked row by row, so someone who unsubscribes while a long import runs is not added back
+  const blockedBefore = (email) => !!get('SELECT 1 x FROM suppressions WHERE email=?', email);
   const seen = new Set();
   const touched = [], tagEvents = [];
   let lid = listId ? Number(listId) : null;
-  try {
-    tx(() => {
-      if (changesPeople && !lid && newListName && !dryRun) lid = Number(run('INSERT INTO lists(name,created_at) VALUES(?,?)', String(newListName).trim(), now()).lastInsertRowid);
-      rows.forEach((r, n) => {
+  if (changesPeople && !lid && newListName && !dryRun) lid = Number(run('INSERT INTO lists(name,created_at) VALUES(?,?)', String(newListName).trim(), now()).lastInsertRowid);
+  const importRow = (r, n) => {
         const rowNo = n + firstRow;
         let email = (header ? r[ie] : r.find((c) => c.includes('@')) ?? r[0] ?? '').trim().toLowerCase();
         const m = email.match(/<([^>]+)>/); if (m) email = m[1];
@@ -166,8 +166,8 @@ function importContacts({ csv, listId, newListName, tags, mode = 'add', dryRun =
           suppress(email, 'unsubscribe'); res.unsubscribed++; return;
         }
         if (mode === 'blocklist') {
-          if (sup.has(email)) { res.suppressed++; problem(rowNo, email, 'Already blocked'); return; }
-          suppress(email, 'blocked by import'); sup.add(email);
+          if (blockedBefore(email)) { res.suppressed++; problem(rowNo, email, 'Already blocked'); return; }
+          suppress(email, 'blocked by import');
           if (ex && ex.status === 'subscribed') run("UPDATE contacts SET status='unsubscribed' WHERE id=?", ex.id);
           res.blocklisted++; return;
         }
@@ -179,7 +179,7 @@ function importContacts({ csv, listId, newListName, tags, mode = 'add', dryRun =
         }
 
         // ---- modes that add people
-        if (sup.has(email)) { res.suppressed++; problem(rowNo, email, 'Unsubscribed or bounced before, never re-added'); return; }
+        if (blockedBefore(email)) { res.suppressed++; problem(rowNo, email, 'Unsubscribed or bounced before, never re-added'); return; }
         if (!checkEmail(email, priv).ok) { res.blocked++; if (res.blockedSamples.length < 5) res.blockedSamples.push(email); problem(rowNo, email, 'Blocked by your signup protection rules'); return; }
         if (ex && mode === 'new') {
           res.skippedExisting++; problem(rowNo, email, 'Already in your contacts (left untouched)');
@@ -211,13 +211,22 @@ function importContacts({ csv, listId, newListName, tags, mode = 'add', dryRun =
           for (const t of new Set(rowTags)) tagEvents.push([cid, t]);
         }
         if (changesPeople && (lid || dryRun)) { if (lid) run('INSERT OR IGNORE INTO list_members(list_id,contact_id) VALUES(?,?)', lid, cid); touched.push(cid); }
+  };
+  for (let from = 0; from < rows.length; from += IMPORT_BATCH) {
+    if (from) await breathe();
+    try {
+      tx(() => {
+        rows.slice(from, from + IMPORT_BATCH).forEach((r, i) => importRow(r, from + i));
+        if (dryRun) throw ROLLBACK;     // look, don't touch: the batch is undone
       });
-      if (dryRun) throw ROLLBACK;     // look, don't touch: everything above is undone
-    });
-  } catch (e) { if (e !== ROLLBACK) throw e; }
+    } catch (e) { if (e !== ROLLBACK) throw e; }
+  }
   if (dryRun) { res.problems = res.problems.slice(0, 1000); return res; }
-  if (lid && touched.length) enrollInAutomations(lid, touched);
-  for (const [cid, t] of tagEvents) { emit('tag_added', { contact_id: cid, tag: t }); fireTrigger('tag_added', cid, { tag: t }); }
+  for (let from = 0; lid && from < touched.length; from += IMPORT_BATCH) { await breathe(); enrollInAutomations(lid, touched.slice(from, from + IMPORT_BATCH)); }
+  for (let from = 0; from < tagEvents.length; from += IMPORT_BATCH) {
+    await breathe();
+    for (const [cid, t] of tagEvents.slice(from, from + IMPORT_BATCH)) { emit('tag_added', { contact_id: cid, tag: t }); fireTrigger('tag_added', cid, { tag: t }); }
+  }
   res.listId = lid;
   return res;
 }
@@ -827,7 +836,7 @@ route('POST', '/api/campaigns/:id/to-template', ({ params, body }) => {
 route('POST', '/api/campaigns/:id/send', ({ params, body }) => {
   const c = need(get('SELECT * FROM campaigns WHERE id=?', params.id), 'Not found');
   if (!['draft', 'scheduled'].includes(c.status)) need(false, 'This campaign was already sent or is sending.');
-  const n = resolveAudience(c.audience).length;
+  const n = resolveAudience(c.audience, 'c.id, c.tags').length;
   need(n > 0, 'Your audience has no subscribed contacts. Pick a list with contacts.');
   need(!surveysNotOpen(`${c.html} ${c.text}`).length, 'This email contains a survey that is not open yet. Open the survey first (Surveys), then send.');
   startCampaign(c.id, body.scheduled_at ? Number(body.scheduled_at) : null);

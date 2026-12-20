@@ -20,6 +20,15 @@ const api = async (method, url, body) => {
   return j;
 };
 const timed = async (label, fn) => { const t = performance.now(); const out = await fn(); console.log(`${label.padEnd(48)} ${((performance.now() - t) / 1000).toFixed(2)} s`); return out; };
+// times a job, and how long a visitor (think: an unsubscribe link) had to wait at worst while it ran
+const timedWithWait = async (label, fn) => {
+  let done = false, worst = 0;
+  const probe = (async () => { while (!done) { const t = performance.now(); await fetch(base + '/healthz').catch(() => {}); worst = Math.max(worst, performance.now() - t); await new Promise((r) => setTimeout(r, 50)); } })();
+  const out = await timed(label, fn);
+  done = true; await probe;
+  console.log(`${'  longest wait for anyone else meanwhile'.padEnd(48)} ${(worst / 1000).toFixed(2)} s`);
+  return out;
+};
 const start = async () => {
   child = spawn(process.execPath, ['server.js'], { cwd: root, env, stdio: 'ignore' });
   for (let i = 0; i < 120; i++) { try { if ((await fetch(base + '/healthz')).ok) break; } catch { await new Promise((r) => setTimeout(r, 250)); } }
@@ -34,7 +43,7 @@ try {
   const account = await api('POST', '/api/accounts', { name: 'Outbox', type: 'sink', from_name: 'Load test', from_email: 'test@example.test', per_minute: 3000 });
   const domains = ['gmail.com', 'yahoo.com', 'outlook.com', 'example.org'];
   const csv = 'email,first_name,plan\n' + Array.from({ length: N }, (_, i) => `person${i}@${domains[i % 4]},Person${i},${i % 3 ? 'free' : 'pro'}`).join('\n');
-  await timed(`Import ${N.toLocaleString()} rows`, () => api('POST', '/api/contacts/import', { csv, listId: list.id }));
+  await timedWithWait(`Import ${N.toLocaleString()} rows`, () => api('POST', '/api/contacts/import', { csv, listId: list.id }));
   await timed('Contacts page (first 50)', () => api('GET', '/api/contacts?limit=50'));
   await timed('Contacts search', () => api('GET', '/api/contacts?q=person999&limit=50'));
   await timed('Lists', () => api('GET', '/api/lists'));
@@ -42,7 +51,10 @@ try {
   await timed('Dashboard', () => api('GET', '/api/dashboard'));
   await timed('Deliverability health', () => api('GET', '/api/deliverability/health'));
   const camp = await api('POST', '/api/campaigns', { name: 'Load', account_id: account.id, subject: 'Hello {{first_name}}', mode: 'html', html: '<p>Hello {{first_name}}{{#if plan = pro}}, pro{{/if}}. <a href="https://example.org">Read</a></p>', audience: { lists: [list.id] } });
-  await timed('Start the campaign (queue every email)', () => api('POST', `/api/campaigns/${camp.id}/send`, {}));
+  await timedWithWait('Start the campaign, until every email is queued', async () => {
+    await api('POST', `/api/campaigns/${camp.id}/send`, {});
+    while ((await api('GET', `/api/campaigns/${camp.id}`)).stats.total < N) await new Promise((r) => setTimeout(r, 500));
+  });
   const before = (await api('GET', `/api/campaigns/${camp.id}`)).stats.sent, secs = 30;
   await new Promise((r) => setTimeout(r, secs * 1000));
   const after = (await api('GET', `/api/campaigns/${camp.id}`)).stats.sent, rate = ((after - before) / secs) * 60;

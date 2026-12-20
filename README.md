@@ -28,11 +28,11 @@ Tested with 100,000 contacts on a laptop (Intel i5-1135G7, Node 24), sending to 
 | What | Time |
 |---|---|
 | Contacts page, search, reports | under 1.5 seconds |
-| Import 100,000 rows | 1 to 2 minutes |
-| Queue a campaign to everyone | about 17 seconds |
-| Sending, with the account set to 3,000 a minute | about 2,500 a minute |
+| Import 100,000 rows | 30 to 60 seconds |
+| Queue a campaign to everyone | about 15 seconds |
+| Sending, with the account set to 3,000 a minute | about 3,000 a minute |
 
-While a very large import or campaign start is running, the app does not answer anything else, including tracking and unsubscribe links, so do these at quiet times. Real sending is also limited by your provider. Larger lists have not been tested. Try your own size with `node scripts/loadtest.mjs 200000`.
+Large imports and campaign starts run in small batches, so tracking and unsubscribe links are still answered meanwhile (within about a second). If a very large import is interrupted, run it again: rows already saved are updated, not duplicated. Text-message campaigns are not batched. Real sending is also limited by your provider. Larger lists have not been tested. Try your own size with `node scripts/loadtest.mjs 200000`.
 
 ## Quick start
 
