@@ -23,6 +23,11 @@ const fake = http.createServer((req, res) => {
     const form = req.url.includes('Messages.json') ? Object.fromEntries(new URLSearchParams(raw)) : JSON.parse(raw || '{}');
     seen.push({ url: req.url, auth: req.headers.authorization, form });
     const to = String(form.To || form.to || '');
+    if (req.url === '/api/sms') {   // Kudi SMS answers 200 and puts the outcome in the body
+      const err = { '0002': '107', '0003': '109', '0004': '100' }[String(form.recipients).slice(-4)];
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify(err ? { status: 'error', error_code: err, msg: 'refused' } : { status: 'success', error_code: '000', data: [form.recipients + '|K' + ++counter] }));
+    }
     const out = (code, o) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
     if (to.endsWith('0001')) return out(400, { code: 21610, message: 'Attempt to send to unsubscribed recipient' });
     if (to.endsWith('0002')) return out(400, { code: 21211, message: 'Invalid To number' });
@@ -33,7 +38,7 @@ const fake = http.createServer((req, res) => {
 });
 await new Promise((r) => fake.listen(0, '127.0.0.1', r));
 const fakeUrl = `http://127.0.0.1:${fake.address().port}`;
-process.env.TWILIO_BASE_URL = fakeUrl; process.env.TERMII_BASE_URL = fakeUrl;
+process.env.TWILIO_BASE_URL = fakeUrl; process.env.TERMII_BASE_URL = fakeUrl; process.env.KUDISMS_BASE_URL = fakeUrl;
 process.env.MAILPILOT_DATA = data;
 const db = await import('../lib/db.js');
 const T = await import('../lib/texts.js');
@@ -302,4 +307,21 @@ test('a large text campaign is queued in batches, is not finished early, and com
   for (let i = 0; i < 100 && row().queuing; i++) await new Promise((done) => setTimeout(done, 20));
   assert.equal(count(), 2500, 'everyone once');
   assert.equal(row().status, 'sending');
+});
+
+test('Kudi SMS: sends in its format, reads its error codes, and cannot do WhatsApp', async () => {
+  assert.throws(() => T.saveTextSettings({ provider: 'kudisms', kudisms: { sender_id: 'X' } }), /API key/);
+  const view = T.saveTextSettings({ provider: 'kudisms', kudisms: { api_key: 'kudi-key', sender_id: 'MailPilotSender' } });
+  assert.deepEqual([view.kudisms.api_key, view.kudisms.has_key, view.kudisms.sender_id], ['', true, 'MailPilotSe']);
+  assert.ok(!db.getSetting('text_channel').includes('kudi-key'), 'the key is stored sealed');
+  seen.length = 0;
+  await T.sendSingle({ to: '+2348012340077', body: 'via kudi' });
+  assert.equal(seen[0].url, '/api/sms');
+  assert.deepEqual(seen[0].form, { token: 'kudi-key', senderID: 'MailPilotSe', recipients: '2348012340077', message: 'via kudi', gateway: '2' });
+  assert.match(db.get('SELECT provider_id p FROM text_messages ORDER BY id DESC').p, /^K\d+$/);
+  const s = T.textSettings(), send = (to) => T.deliverText(s, { channel: 'sms', to, body: 'x' });
+  await assert.rejects(send('+2348012340002'), (e) => e.permanent && e.suppress === 'invalid');
+  await assert.rejects(send('+2348012340003'), (e) => !e.permanent && /code 109/.test(e.message), 'no credit is tried again');
+  await assert.rejects(send('+2348012340004'), (e) => e.permanent && !e.suppress, 'a wrong key is not the number’s fault');
+  await assert.rejects(T.sendSingle({ to: '+2348012340077', body: 'x', channel: 'whatsapp' }), (e) => e.status === 409);
 });
