@@ -2,7 +2,7 @@
 
 Campaigns, automations, signup forms, surveys, SMS/WhatsApp and an inbox in one app, on your own computer or server. No per-contact fees, and your lists stay with you.
 
-- **Email:** block builder, HTML or plain text, A/B tests, conditional content, scheduling and client approval.
+- **Email:** block builder, HTML or plain text, A/B tests, conditional content, scheduling, client approval, extra From addresses and custom headers.
 - **Audience:** lists, tags, segments, import with a dry run, list insights, preference centre, consent records.
 - **Delivery:** you send through your own SMTP or provider account. Domain checks, link testing, per-provider results, warm-up and automatic safety stops.
 - **For agencies:** a separate database per client, limited operator access, branded pages and client reports.

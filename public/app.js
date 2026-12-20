@@ -590,6 +590,9 @@ views.campaign = async (a, b) => {
   const df = id ? null : await api('/defaults').catch(() => ({}));
   let c = id ? await api('/campaigns/' + id) : { name: '', account_id: (df.account_id && cache.accounts.some((x) => x.id === df.account_id) ? df.account_id : cache.accounts[0]?.id) || '', subject: '', subject_b: '', preheader: '', mode: 'html', html: '', text: '', audience: { lists: [] }, track_opens: df.track_opens ?? 1, track_clicks: df.track_clicks ?? 1, utm_on: df.utm_on ? 1 : 0, utm_source: df.utm_source || '', utm_medium: df.utm_medium || '', reply_mode: df.reply_mode || '', reply_to: df.reply_to || '' };
   c.audience ||= { lists: [] }; c.audience.lists ||= [];
+  // the chosen account's extra From addresses (Settings → the account → More From addresses)
+  const extraFroms = () => String(cache.accounts.find((a) => a.id == c.account_id)?.from_extra || '').split('\n').map((l) => l.trim()).filter(Boolean)
+    .map((line) => ({ line, email: (line.match(/<([^<>]*)>$/)?.[1] ?? line).trim().toLowerCase() }));
   let step = 1, cid = id, editor = null;
   const save = async () => {
     if (!c.name.trim()) c.name = c.subject || 'Untitled campaign';
@@ -621,7 +624,7 @@ views.campaign = async (a, b) => {
   };
   function stepSetup(el) {
     el.innerHTML = `<div class="card"><div class="two"><div class="field"><label>Send from</label><select id="f-acc">${cache.accounts.length ? cache.accounts.map((a) => `<option value="${a.id}" ${a.id == c.account_id ? 'selected' : ''}>${esc(a.name)} — ${esc(a.from_email || 'test sink')}</option>`).join('') : '<option value="">No accounts yet</option>'}</select>
-      ${cache.accounts.length ? '' : '<div class="hint"><a href="#/settings">Add a sending account in Settings first.</a></div>'}</div></div></div>
+      ${cache.accounts.length ? '' : '<div class="hint"><a href="#/settings">Add a sending account in Settings first.</a></div>'}</div><div class="field" id="f-from-box"></div></div></div>
     <div class="card"><h2>Who should receive it?</h2>
       ${cache.lists.length ? `<div class="chips" id="f-lists">${cache.lists.map((l) => `<span class="chip ${c.audience.lists.includes(l.id) ? 'on' : ''}" data-id="${l.id}">${esc(l.name)} (${l.subscribed})</span>`).join('')}</div>` : '<p>You have no lists yet. <a href="#/contacts">Import contacts</a> first.</p>'}
       ${cache.segments.length ? `<div class="hint" style="margin-top:12px">Or segments (contacts matching rules, e.g. “opened recently”):</div><div class="chips" id="f-segs">${cache.segments.map((g) => `<span class="chip ${(c.audience.segments || []).includes(g.id) ? 'on' : ''}" data-id="${g.id}">${esc(g.name)} (${g.count})</span>`).join('')}</div>` : ''}
@@ -632,7 +635,14 @@ views.campaign = async (a, b) => {
     <button class="primary" id="next">Next: write the email →</button>`;
     const count = debounce(guard(async () => { const r = await api('/audience/count', 'POST', c.audience); $('#f-count', el).innerHTML = `<b>${r.count}</b> subscribed contact(s) will receive this. Unsubscribed and bounced contacts are always skipped.`; }), 200);
     count();
-    $('#f-acc', el).onchange = (e) => c.account_id = +e.target.value;
+    const drawFrom = () => {
+      const acc = cache.accounts.find((a) => a.id == c.account_id), more = extraFroms();
+      if (c.from_addr && !more.some((f) => f.email === c.from_addr)) c.from_addr = '';
+      $('#f-from-box', el).innerHTML = more.length ? `<label>From address</label><select id="f-from"><option value="">${esc(acc.from_email)} (usual)</option>${more.map((f) => `<option value="${esc(f.email)}" ${f.email === c.from_addr ? 'selected' : ''}>${esc(f.line)}</option>`).join('')}</select>` : '';
+      $('#f-from', el)?.addEventListener('change', (e) => { c.from_addr = e.target.value; });
+    };
+    drawFrom();
+    $('#f-acc', el).onchange = (e) => { c.account_id = +e.target.value; drawFrom(); };
     $('#f-lists', el)?.addEventListener('click', (e) => { const id = +e.target.dataset.id; if (!id) return; const s = new Set(c.audience.lists); s.has(id) ? s.delete(id) : s.add(id); c.audience.lists = [...s]; e.target.classList.toggle('on'); count(); });
     const toggleIn = (key) => (e) => { const id = +e.target.dataset.id; if (!id) return; const k = e.target.dataset.k || key; const s = new Set(c.audience[k] || []); s.has(id) ? s.delete(id) : s.add(id); c.audience[k] = [...s]; e.target.classList.toggle('on'); count(); };
     $('#f-segs', el)?.addEventListener('click', toggleIn('segments'));
@@ -667,7 +677,7 @@ views.campaign = async (a, b) => {
     el.innerHTML = `${reqAppr ? '<div class="card" id="appr"></div>' : ''}
       <div class="card send-sum"><h2>Ready to send?</h2><div class="sum-grid">
         <div><span class="hint">To</span><b>${cnt ? `${num(cnt)} ${cnt === 1 ? 'recipient' : 'recipients'}` : '<span style="color:var(--err)">nobody yet</span>'}</b> <a href="#" data-goto="1">Change</a></div>
-        <div><span class="hint">From</span><b>${esc(acc?.name || 'no account chosen')}</b>${acc?.from_email ? ` <span class="hint">${esc(acc.from_email)}</span>` : ''} <a href="#" data-goto="1">Change</a></div>
+        <div><span class="hint">From</span><b>${esc(acc?.name || 'no account chosen')}</b>${acc?.from_email ? ` <span class="hint">${esc(c.from_addr || acc.from_email)}</span>` : ''} <a href="#" data-goto="1">Change</a></div>
         <div><span class="hint">Subject</span><b>${c.subject ? esc(c.subject) : '<span style="color:var(--err)">none yet</span>'}</b> <a href="#" data-goto="2">Edit</a></div>
         <div><span class="hint">Format</span><b>${c.mode === 'text' ? '✍ Plain text' : '🧱 HTML email'}</b>${c.subject_b ? ' · A/B subject test' : ''} <a href="#" data-goto="2">Edit</a></div></div></div>
       <div id="smart"></div>
@@ -694,7 +704,7 @@ views.campaign = async (a, b) => {
         <h3 class="mh">Tracking</h3><label ${c.mode === 'text' ? 'hidden' : ''}><input type="checkbox" id="t-o" ${c.track_opens ? 'checked' : ''}> Track opens</label>
         <label><input type="checkbox" id="t-c" ${c.track_clicks ? 'checked' : ''}> Track link clicks</label>
         <div class="hint">Tracking only works for recipients if your <a href="#/settings">public address</a> is reachable from the internet.</div>
-        <hr><div id="extras"></div><hr><div id="replies"></div>${reqAppr ? '' : '<hr><div id="appr"></div>'}</div></details>`;
+        <hr><div id="extras"></div><hr><div id="replies"></div><hr><h2>Email headers</h2><p class="hint" style="margin-top:-6px">Optional. Extra headers your provider or mail filters look for, one per line. Most campaigns need none.</p><textarea id="f-headers" rows="3" placeholder="X-Campaign-Group: spring" aria-label="Extra email headers">${esc(c.headers || '')}</textarea>${reqAppr ? '' : '<hr><div id="appr"></div>'}</div></details>`;
     $$('[data-goto]', el).forEach((a) => a.onclick = guard(async (e) => { e.preventDefault(); await save().catch(() => {}); step = +a.dataset.goto; render(); }));
     $('#when-pick', el).onclick = (e) => { const d = picks[+e.target.dataset.p]?.[1]; if (!d) return; $('[name=when][value=later]', el).checked = true; $('#when-at', el).disabled = false; $('#when-at', el).value = localIso(d); };
     const drawApproval = (info) => {
@@ -755,6 +765,7 @@ views.campaign = async (a, b) => {
       paint();
     };
     drawReplies();
+    $('#f-headers', el).oninput = (e) => { c.headers = e.target.value; window.__campDirty?.(); };
     drawExtras();
     if (ap0) drawApproval(ap0); else $('#appr', el).innerHTML = '<h2>Client approval</h2><p class="hint">Save the campaign first (press <b>Next</b> on the previous step).</p>';
     const imgCheck = async () => {
@@ -796,7 +807,7 @@ views.campaign = async (a, b) => {
       const box = $('#smart', el); if (!box || !r.tips.length) return;
       box.innerHTML = `<div class="card"><h2 style="margin-bottom:6px">💡 Before you send</h2><ul class="check-list" style="list-style:none;padding:0;margin:0">${r.tips.map((x) => `<li>${x.level === 'warn' ? '⚠️' : '💡'} ${esc(x.text)}<div class="hint" style="margin-left:22px">${esc(x.fix)}</div></li>`).join('')}</ul><div class="hint" style="margin-top:6px">Advice from your own sending history. You decide: none of this stops you from sending.</div></div>`;
     }).catch(() => {});
-    $('#test', el).onclick = guard(async () => { store.set('testTo', $('#test-to', el).value); await save(); const r = await api('/send-test', 'POST', { campaign_id: cid, account_id: c.account_id, to: $('#test-to', el).value, show_header: c.show_header ?? undefined, show_footer: c.show_footer ?? undefined, mode: c.mode, subject: c.subject, subject_b: c.subject_b, preheader: c.preheader, html: c.html, text: c.text }); toast(`Test sent to ${r.sent} address(es)`); });
+    $('#test', el).onclick = guard(async () => { store.set('testTo', $('#test-to', el).value); await save(); const r = await api('/send-test', 'POST', { campaign_id: cid, account_id: c.account_id, to: $('#test-to', el).value, show_header: c.show_header ?? undefined, show_footer: c.show_footer ?? undefined, mode: c.mode, subject: c.subject, subject_b: c.subject_b, preheader: c.preheader, html: c.html, text: c.text, from_addr: c.from_addr, headers: c.headers }); toast(`Test sent to ${r.sent} address(es)`); });
     $('#go', el).onclick = guard(async () => {
       await save();
       const later = $('[name=when]:checked', el).value === 'later';
@@ -1691,6 +1702,7 @@ function accountModal(acc) {
     ${a._hint ? `<p class="hint">${esc(a._hint)}</p>` : ''}
     <div class="two"><div class="field"><label>Account name</label><input data-f="name" value="${esc(a.name)}"></div><div class="field"><label>From name</label><input data-f="from_name" value="${esc(a.from_name)}" placeholder="Jane at Acme"></div></div>
     <div class="two"><div class="field"><label>From email</label><input data-f="from_email" value="${esc(a.from_email)}" placeholder="you@yourdomain.com"></div><div class="field"><label>Reply-to <span class="hint">(optional)</span></label><input data-f="reply_to" value="${esc(a.reply_to)}"></div></div>
+    <div class="field"><label>More From addresses <span class="hint">(optional, one per line; each must be verified with your email provider)</span></label><textarea data-f="from_extra" rows="3" placeholder="Acme Support <support@acme.com>">${esc(a.from_extra)}</textarea></div>
     ${connFields(a)}
     <label><input type="checkbox" data-f="warmup" ${a.warmup ? 'checked' : ''}> <b>Warm-up mode</b> — start at ~20 emails/day and grow about 35% a day. Strongly recommended for a new domain or account.</label>
     <div class="two" style="margin-top:10px"><div class="field"><label>Emails per minute</label><input data-f="per_minute" type="number" min="1" value="${a.per_minute}"><div class="hint">Slower is safer. 20–60 is typical.</div></div><div class="field"><label>Daily limit <span class="hint">(0 = none)</span></label><input data-f="daily_limit" type="number" min="0" value="${a.daily_limit}"></div></div>

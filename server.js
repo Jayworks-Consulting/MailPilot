@@ -33,6 +33,7 @@ import { deliverEvent, cleanHook, hookOut, newSecret, sendTest, EVENTS as HOOK_E
 import { onEvent } from './lib/bus.js';
 import { clientIp as clientIpOf, isLocalRequest, parseUA } from './lib/netutil.js';
 import { replyOf, checkReply, cleanReply } from './lib/reply.js';
+import { parseAddresses, senderFor, checkFrom, parseHeaders } from './lib/sender.js';
 import { backupArchive, backupStatus, startBackups, BACKUP_DIR } from './lib/backup.js';
 import { restoreArchive } from './lib/restore.js';
 import { operatorDenied, emailInList, parseEmailList, accessFor, cleanAccess, ADMIN_ONLY_MESSAGE } from './lib/roles.js';
@@ -390,9 +391,10 @@ route('GET', '/api/activity/export', () => {
   return { __raw: ['When,Client,Who,Role,What,Detail', ...lines].join('\r\n'), type: 'text/csv', filename: 'mailpilot-activity.csv' };
 });
 route('GET', '/api/accounts', () => all('SELECT * FROM accounts ORDER BY id').map(cleanAccount));
-const accFields = ['name', 'type', 'host', 'port', 'secure', 'user', 'pass', 'from_name', 'from_email', 'reply_to', 'imap_host', 'imap_port', 'imap_secure', 'per_minute', 'daily_limit', 'warmup', 'in_type'];
+const accFields = ['name', 'type', 'host', 'port', 'secure', 'user', 'pass', 'from_name', 'from_email', 'from_extra', 'reply_to', 'imap_host', 'imap_port', 'imap_secure', 'per_minute', 'daily_limit', 'warmup', 'in_type'];
 route('POST', '/api/accounts', ({ body }) => {
   need(body.name, 'Give the account a name.');
+  parseAddresses(body.from_extra);
   if (body.type !== 'sink') need(isEmail(body.from_email || ''), 'Enter a valid "From" email address.');
   const vals = accFields.map((f) => (body[f] === undefined ? null : typeof body[f] === 'boolean' ? +body[f] : f === 'pass' ? sealSecret(body[f]) : body[f]));
   const r = run(`INSERT INTO accounts(${accFields.join(',')},created_at) VALUES(${accFields.map(() => '?').join(',')},?)`, ...vals, now());
@@ -402,6 +404,7 @@ route('POST', '/api/accounts', ({ body }) => {
 route('PUT', '/api/accounts/:id', ({ params, body }) => {
   const cur = need(get('SELECT * FROM accounts WHERE id=?', params.id), 'Not found');
   if (body.pass === MASK || body.pass === undefined) body.pass = cur.pass;
+  if (body.from_extra !== undefined) parseAddresses(body.from_extra);
   const vals = accFields.map((f) => (body[f] === undefined ? cur[f] : typeof body[f] === 'boolean' ? +body[f] : f === 'pass' ? sealSecret(body[f]) : body[f])).map((v, i) => (accFields[i] === 'pass' && body.pass === undefined ? sealSecret(v) : v));
   run(`UPDATE accounts SET ${accFields.map((f) => f + '=?').join(',')} WHERE id=?`, ...vals, params.id);
   if (body.warmup && !cur.warmup) run('UPDATE accounts SET warmup_start=? WHERE id=?', now(), params.id);
@@ -761,7 +764,9 @@ route('POST', '/api/preview', ({ body }) => {
 });
 
 // campaigns
-const campFields = ['name', 'account_id', 'subject', 'subject_b', 'preheader', 'mode', 'html', 'text', 'show_header', 'show_footer', 'track_opens', 'track_clicks', 'ab_auto', 'ab_pct', 'ab_hours', 'send_optimized', 'utm_on', 'utm_source', 'utm_medium', 'utm_campaign', 'reply_mode', 'reply_to'];
+const campFields = ['name', 'account_id', 'subject', 'subject_b', 'preheader', 'mode', 'html', 'text', 'show_header', 'show_footer', 'track_opens', 'track_clicks', 'ab_auto', 'ab_pct', 'ab_hours', 'send_optimized', 'utm_on', 'utm_source', 'utm_medium', 'utm_campaign', 'reply_mode', 'reply_to', 'from_addr', 'headers'];
+// refuse bad extra headers, or a From address the chosen account does not have, before anything is saved
+const checkSender = (c) => { parseHeaders(c.headers); if (c.from_addr) checkFrom(get('SELECT * FROM accounts WHERE id=?', c.account_id), c.from_addr); };
 const CAMP_DEF = { show_header: null, show_footer: null, reply_mode: '', reply_to: '', track_opens: 1, track_clicks: 1, mode: 'html', account_id: null, ab_auto: 0, ab_pct: 20, ab_hours: 4, send_optimized: 0, utm_on: 0 };
 route('GET', '/api/campaigns', () => all('SELECT id,name,subject,mode,status,scheduled_at,created_at,sent_at,require_approval,archived,pause_reason,public_archive FROM campaigns ORDER BY id DESC').map(({ require_approval, ...c }) => ({
   ...c, stats: campaignStats(c.id),
@@ -769,6 +774,7 @@ route('GET', '/api/campaigns', () => all('SELECT id,name,subject,mode,status,sch
 })));
 route('POST', '/api/campaigns', ({ body }) => {
   checkReply(body);
+  checkSender(body);
   const vals = campFields.map((f) => (body[f] === undefined ? (f in CAMP_DEF ? CAMP_DEF[f] : '') : typeof body[f] === 'boolean' ? +body[f] : body[f]));
   const r = run(`INSERT INTO campaigns(${campFields.join(',')},audience,created_at) VALUES(${campFields.map(() => '?').join(',')},?,?)`, ...vals, JSON.stringify(body.audience || {}), now());
   return { id: Number(r.lastInsertRowid) };
@@ -781,6 +787,7 @@ route('PUT', '/api/campaigns/:id', ({ params, body }) => {
   const cur = need(get('SELECT * FROM campaigns WHERE id=?', params.id), 'Not found');
   if (!['draft', 'scheduled'].includes(cur.status)) need(false, 'Only drafts and scheduled campaigns can be edited. Duplicate it to make changes.');
   checkReply({ reply_mode: body.reply_mode ?? cur.reply_mode, reply_to: body.reply_to ?? cur.reply_to });
+  checkSender({ account_id: body.account_id ?? cur.account_id, from_addr: body.from_addr ?? cur.from_addr, headers: body.headers ?? cur.headers });
   const vals = campFields.map((f) => (body[f] === undefined ? cur[f] : typeof body[f] === 'boolean' ? +body[f] : body[f]));
   run(`UPDATE campaigns SET ${campFields.map((f) => f + '=?').join(',')}, audience=? WHERE id=?`, ...vals, JSON.stringify(body.audience ?? safeJson(cur.audience, {})), params.id);
   return { ok: true };
@@ -819,8 +826,8 @@ route('POST', '/api/campaigns/:id/archive', ({ params, body }) => {
 route('DELETE', '/api/campaigns/:id', ({ params }) => { const c = get('SELECT status FROM campaigns WHERE id=?', params.id); need(!c || c.status !== 'sending', BUSY); dropCampaign(params.id); return { ok: true }; });
 route('POST', '/api/campaigns/:id/duplicate', ({ params }) => {
   const c = need(get('SELECT * FROM campaigns WHERE id=?', params.id), 'Not found');
-  const r = run(`INSERT INTO campaigns(name,account_id,subject,subject_b,preheader,mode,html,text,audience,track_opens,track_clicks,ab_auto,ab_pct,ab_hours,send_optimized,utm_on,utm_source,utm_medium,utm_campaign,reply_mode,reply_to,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-    c.name + ' (copy)', c.account_id, c.subject, c.subject_b, c.preheader, c.mode, c.html, c.text, c.audience, c.track_opens, c.track_clicks, c.ab_auto, c.ab_pct, c.ab_hours, c.send_optimized, c.utm_on, c.utm_source, c.utm_medium, c.utm_campaign, c.reply_mode || '', c.reply_to || '', now());
+  const r = run(`INSERT INTO campaigns(name,account_id,subject,subject_b,preheader,mode,html,text,audience,track_opens,track_clicks,ab_auto,ab_pct,ab_hours,send_optimized,utm_on,utm_source,utm_medium,utm_campaign,reply_mode,reply_to,from_addr,headers,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    c.name + ' (copy)', c.account_id, c.subject, c.subject_b, c.preheader, c.mode, c.html, c.text, c.audience, c.track_opens, c.track_clicks, c.ab_auto, c.ab_pct, c.ab_hours, c.send_optimized, c.utm_on, c.utm_source, c.utm_medium, c.utm_campaign, c.reply_mode || '', c.reply_to || '', c.from_addr || '', c.headers || '', now());
   const newId = Number(r.lastInsertRowid);
   for (const a of all("SELECT name,type,size,data,created_at FROM attachments WHERE scope='campaign' AND owner_id=?", c.id)) run("INSERT INTO attachments(scope,owner_id,name,type,size,data,created_at) VALUES('campaign',?,?,?,?,?,?)", newId, a.name, a.type, a.size, a.data, a.created_at);
   return { id: newId };
@@ -887,10 +894,12 @@ async function sendOne(accId, to, tpl) {
     }
     return { ok: true, sent: recipients.length + cc.length + bcc.length, copy };
   }
+  checkFrom(acc, tpl.from_addr);
+  const sender = senderFor(acc, tpl.from_addr), extra = parseHeaders(tpl.headers);
   for (const r of recipients) {
     const built = buildEmail(tpl, { ...contact, email: r }, { preview: true, address: getSetting('company_address'), noReply: rp.noReply });
     const irt = /^<[^<>\r\n\s]{1,250}>$/.test(String(tpl.in_reply_to || '')) ? { 'In-Reply-To': tpl.in_reply_to, References: tpl.in_reply_to } : undefined;
-    await sendMail(acc, { to: r, subject: (tpl.test ? '[TEST] ' : '') + built.subject, html: built.html, text: built.text, attachments: files, replyTo: rp.replyTo, headers: { ...irt, ...rp.headers } });
+    await sendMail(sender, { to: r, subject: (tpl.test ? '[TEST] ' : '') + built.subject, html: built.html, text: built.text, attachments: files, replyTo: rp.replyTo, headers: { ...extra, ...irt, ...rp.headers } });
   }
   return { ok: true, sent: recipients.length };
 }
@@ -1530,7 +1539,7 @@ function approvalPublic(c) {
   if (aud.all) names.push('All subscribed contacts');
   for (const id of aud.lists || []) { const l = get('SELECT name FROM lists WHERE id=?', id); if (l) names.push(l.name); }
   for (const id of aud.segments || []) { const g = get('SELECT name FROM segments WHERE id=?', id); if (g) names.push(g.name); }
-  const acc = get('SELECT from_name, from_email FROM accounts WHERE id=?', c.account_id);
+  const usual = get('SELECT from_name, from_email, from_extra FROM accounts WHERE id=?', c.account_id), acc = usual && senderFor(usual, c.from_addr);
   const b = reportBrand();
   return {
     client: b.client, agency: b.agency, logo: b.logo, hash: contentHash(c), state: approvalState(c),
