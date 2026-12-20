@@ -1,4 +1,5 @@
 // Transactional email over the API, and soft-bounce counting. Run with:  npm test
+import { freePort } from './port.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -42,7 +43,7 @@ for (let i = 1; i <= 8; i++) db.run("INSERT INTO messages(campaign_id,contact_id
 // soft@ = contact 1 (messages 1,5), ann = contact 3 (messages 3,7)
 db.closeAllDbs();
 
-const port = 4800 + Math.floor(Math.random() * 90), base = `http://127.0.0.1:${port}`;
+const port = await freePort(), base = `http://127.0.0.1:${port}`;
 let child, admin, key;
 test.after(() => { child?.kill(); try { fs.rmSync(data, { recursive: true, force: true }); } catch { /* still in use */ } });
 const env = { ...process.env, PORT: String(port), HOST: '127.0.0.1', MAILPILOT_DATA: data, MAILPILOT_ADMIN_PASSWORD: 'admin-password-for-tests', MAILPILOT_PUBLIC_URL: base };

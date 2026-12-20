@@ -90,7 +90,7 @@ Tip: the same restore also recovers from a mistake or a lost disk, using your la
 
 MailPilot is packaged as a standard container (`Dockerfile`), so it runs almost anywhere.
 
-- **A VPS** (Hetzner, DigitalOcean, Vultr, etc.) with Docker installed: copy the MailPilot folder to the server, copy `.env.example` to `.env` and fill in your domain and a password, point your domain at the server's IP address, then run `docker compose up -d`. The included `docker-compose.yml` and `Caddyfile` run MailPilot and get a free https certificate automatically (Caddy). *This route has been written but not tested here.*
+- **A VPS** (Hetzner, DigitalOcean, Vultr, etc.) with Docker installed: copy the MailPilot folder to the server, copy `.env.example` to `.env` and fill in your domain and a password, point your domain at the server's IP address, then run `docker compose up -d`. The included `docker-compose.yml` and `Caddyfile` run MailPilot and get a free https certificate automatically (Caddy). *This setup is tested automatically with a `localhost` certificate (`scripts/docker-test.sh`); getting the certificate for your own domain is the part to check on your server.*
 - **Railway or similar:** create a service from your GitHub repository (it uses the `Dockerfile`), attach a **volume mounted at `/data`**, and set the variables `MAILPILOT_ADMIN_PASSWORD` and `MAILPILOT_DATA=/data`. Check that plan's rules on email ports (use SendGrid/Mailgun/SES).
 - Always: **one copy only**, a **persistent disk at `/data`**, and `MAILPILOT_ADMIN_PASSWORD` set.
 

@@ -1,4 +1,5 @@
 // Delivery tooling (link test, provider report, Gmail and Yahoo rules, daily watch) and the Zapier app. Run with:  npm test
+import { freePort } from './port.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -119,7 +120,7 @@ test('the daily watch tells you when something got worse, and only then', async 
 
 // ---------------------------------------------------------------- the server, and the Zapier app
 db.closeAllDbs();
-const port = 4800 + Math.floor(Math.random() * 90), base = `http://127.0.0.1:${port}`;
+const port = await freePort(), base = `http://127.0.0.1:${port}`;
 let child, cookie, KEY, got = [], receiver;
 test.after(() => { child?.kill(); site.close(); receiver?.close(); try { fs.rmSync(data, { recursive: true, force: true }); } catch { /* still in use */ } });
 const env = { ...process.env, PORT: String(port), HOST: '127.0.0.1', MAILPILOT_DATA: data, MAILPILOT_ADMIN_PASSWORD: 'admin-password-for-tests', MAILPILOT_PUBLIC_URL: base, MAILPILOT_ALLOW_PRIVATE_WEBHOOKS: '1' };

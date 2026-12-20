@@ -1,4 +1,5 @@
 // Languages for the pages people outside the team see. Run with:  npm test
+import { freePort } from './port.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -69,7 +70,7 @@ db.run("INSERT INTO forms(name,list_id,double_optin,button_text,created_at) VALU
 db.run("INSERT INTO campaigns(name,subject,html,status,public_archive,created_at,sent_at) VALUES('c','',?,'sent',1,?,?)", '<p>x</p>', T, T);
 db.closeAllDbs();
 
-const port = 4700 + Math.floor(Math.random() * 90), base = `http://127.0.0.1:${port}`;
+const port = await freePort(), base = `http://127.0.0.1:${port}`;
 let child, admin;
 test.after(() => { child?.kill(); try { fs.rmSync(data, { recursive: true, force: true }); } catch { /* still in use */ } });
 const env = { ...process.env, PORT: String(port), HOST: '127.0.0.1', MAILPILOT_DATA: data, MAILPILOT_ADMIN_PASSWORD: 'admin-password-for-tests', MAILPILOT_PUBLIC_URL: base };

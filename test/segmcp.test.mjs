@@ -1,4 +1,5 @@
 // Richer segment rules (groups, NOT, more fields) and the MCP server. Run with:  npm test
+import { freePort } from './port.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -112,7 +113,7 @@ test('it speaks the protocol: initialize, tools, and clear errors', async () => 
 
 // ---------------------------------------------------------------- the real thing: MailPilot server + the MCP process over stdio
 db.closeAllDbs();
-const port = 4900 + Math.floor(Math.random() * 90), base = `http://127.0.0.1:${port}`;
+const port = await freePort(), base = `http://127.0.0.1:${port}`;
 let child, mcp, key, admin, buf = '';
 const waiting = new Map();
 test.after(() => { child?.kill(); mcp?.kill(); try { fs.rmSync(data, { recursive: true, force: true }); } catch { /* still in use */ } });

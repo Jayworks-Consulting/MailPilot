@@ -1,4 +1,5 @@
 // View in browser, the public archive, and two-step sign-in. Run with:  npm test
+import { freePort } from './port.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -51,7 +52,7 @@ db.run("INSERT INTO contacts(email,first_name,created_at) VALUES('jane@example.c
 db.run("INSERT INTO messages(campaign_id,contact_id,status,token,created_at,send_at,sent_at) VALUES(1,1,'sent','ffee0011223344556677',?,?,?)", t, t, t);
 db.closeAllDbs();
 
-const port = 4700 + Math.floor(Math.random() * 90), base = `http://127.0.0.1:${port}`;
+const port = await freePort(), base = `http://127.0.0.1:${port}`;
 let child, admin;
 test.after(() => { child?.kill(); try { fs.rmSync(data, { recursive: true, force: true }); } catch { /* still in use */ } });
 const env = { ...process.env, PORT: String(port), HOST: '127.0.0.1', MAILPILOT_DATA: data, MAILPILOT_ADMIN_PASSWORD: 'admin-password-for-tests', MAILPILOT_OPERATOR_PASSWORD: 'operator-password-for-tests', MAILPILOT_PUBLIC_URL: base, MAILPILOT_LOGIN_LIMIT: '200' };

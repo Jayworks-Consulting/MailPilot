@@ -1,4 +1,5 @@
 // Preference centre, people's own data, signup protection, the robot check and the record of consent. Run with:  npm test
+import { freePort } from './port.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -51,7 +52,7 @@ const checker = http.createServer(async (req, res) => {
   res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ success: p.get('response') === 'good' && p.get('secret') === 'topsecret' }));
 });
 await new Promise((r) => checker.listen(0, '127.0.0.1', r));
-const port = 4600 + Math.floor(Math.random() * 90), base = `http://127.0.0.1:${port}`;
+const port = await freePort(), base = `http://127.0.0.1:${port}`;
 let child, admin, op;
 test.after(() => { child?.kill(); checker.close(); try { fs.rmSync(data, { recursive: true, force: true }); } catch { /* still in use */ } });
 test('the server starts', async () => {

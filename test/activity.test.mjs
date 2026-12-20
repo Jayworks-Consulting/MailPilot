@@ -1,4 +1,5 @@
 // The activity log and the client-wide automatic pause. Run with:  npm test
+import { freePort } from './port.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -36,7 +37,7 @@ test('a client is paused when many emails bounced or people marked spam, and not
 });
 
 // ---- a real server, started with a client that is already over the limit
-const base = `http://127.0.0.1:${3900 + Math.floor(Math.random() * 90)}`;
+const base = `http://127.0.0.1:${await freePort()}`;
 const port = Number(base.split(':').pop());
 let child;
 test.after(() => { child?.kill(); try { db.closeAllDbs(); fs.rmSync(data, { recursive: true, force: true }); } catch { /* still in use */ } });

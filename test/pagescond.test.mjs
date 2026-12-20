@@ -1,4 +1,5 @@
 // Branded public pages, conditional email content and more bounce sources. Run with:  npm test
+import { freePort } from './port.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -95,7 +96,7 @@ db.run("INSERT INTO accounts(name,type,host,port,from_name,from_email,created_at
 db.run("INSERT INTO lists(name,created_at) VALUES('Sendable',1)"); db.run('INSERT INTO list_members(list_id,contact_id) VALUES(3,1)');
 db.run("INSERT INTO campaigns(name,account_id,subject,mode,html,audience,status,created_at) VALUES('Broken',1,'Hi','html','<p>{{#if tag = vip}}oops</p>','{\"lists\":[3]}','draft',1)");
 db.closeAllDbs();
-const port = 4600 + Math.floor(Math.random() * 90), base = `http://127.0.0.1:${port}`;
+const port = await freePort(), base = `http://127.0.0.1:${port}`;
 let child, admin, key;
 test.after(() => { child?.kill(); try { fs.rmSync(data, { recursive: true, force: true }); } catch { /* still in use */ } });
 const env = { ...process.env, PORT: String(port), HOST: '127.0.0.1', MAILPILOT_DATA: data, MAILPILOT_ADMIN_PASSWORD: 'admin-password-for-tests', MAILPILOT_PUBLIC_URL: base };

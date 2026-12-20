@@ -1,4 +1,5 @@
 // Text messages (SMS and WhatsApp): numbers, consent, STOP, quiet hours, providers and the web/API surface. Run with:  npm test
+import { freePort } from './port.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -193,7 +194,7 @@ test('one text to one number: no opt-out line, STOP still respected, Termii work
 
 // ---------------------------------------------------------------- the web app and the public API
 db.closeAllDbs();
-const port = 4800 + Math.floor(Math.random() * 90), base = `http://127.0.0.1:${port}`;
+const port = await freePort(), base = `http://127.0.0.1:${port}`;
 let child, admin, key;
 test.after(() => { child?.kill(); fake.close(); for (const d of [data, data2]) try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* still in use */ } });
 const env = { ...process.env, PORT: String(port), HOST: '127.0.0.1', MAILPILOT_DATA: data2, MAILPILOT_ADMIN_PASSWORD: 'admin-password-for-tests', MAILPILOT_PUBLIC_URL: base };

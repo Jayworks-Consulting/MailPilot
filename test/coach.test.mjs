@@ -1,4 +1,5 @@
 // The email coach: subject line guidance, ideas, learning from this client's history, and advice before sending.
+import { freePort } from './port.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -129,7 +130,7 @@ test('before sending: recently emailed, cold, ignoring and no A/B test are each 
 db.closeAllDbs();
 
 // ---- the screens' endpoints
-const port = 4400 + Math.floor(Math.random() * 90), base = `http://127.0.0.1:${port}`;
+const port = await freePort(), base = `http://127.0.0.1:${port}`;
 let child, admin;
 test.after(() => { child?.kill(); try { fs.rmSync(data, { recursive: true, force: true }); } catch { /* still in use */ } });
 test('the server starts', async () => {

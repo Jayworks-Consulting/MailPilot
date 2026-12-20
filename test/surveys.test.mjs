@@ -1,4 +1,5 @@
 // Surveys: CSAT, NPS, feedback forms, branded pages. Run with:  npm test
+import { freePort } from './port.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -109,7 +110,7 @@ test('{{survey_1}} becomes this reader\'s own answer buttons in the brand colour
 db.closeAllDbs();
 
 // ---- a real server
-const port = 4000 + Math.floor(Math.random() * 90), base = `http://127.0.0.1:${port}`;
+const port = await freePort(), base = `http://127.0.0.1:${port}`;
 let child;
 test.after(() => { child?.kill(); try { fs.rmSync(data, { recursive: true, force: true }); } catch { /* still in use */ } });
 test('the server starts', async () => {

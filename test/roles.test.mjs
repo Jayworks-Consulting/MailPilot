@@ -1,5 +1,6 @@
 // Roles and the practice client. Run with:  npm test
 // Starts a real MailPilot on a spare port with a throwaway data folder and signs in as admin and as operator.
+import { freePort } from './port.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -31,7 +32,7 @@ test('email lists accept addresses and whole companies', () => {
 
 // ---- a real server
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'mailpilot-roles-'));
-const port = 3600 + Math.floor(Math.random() * 300), base = `http://127.0.0.1:${port}`;
+const port = await freePort(), base = `http://127.0.0.1:${port}`;
 let child;
 test.after(() => { child?.kill(); try { fs.rmSync(data, { recursive: true, force: true }); } catch { /* the folder may still be in use */ } });
 test('the server starts', async () => {
