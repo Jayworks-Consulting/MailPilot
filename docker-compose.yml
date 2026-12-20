@@ -10,6 +10,10 @@ services:
     environment:
       MAILPILOT_ADMIN_PASSWORD: ${MAILPILOT_ADMIN_PASSWORD:?put it in the .env file}
       MAILPILOT_PUBLIC_URL: https://${MAILPILOT_DOMAIN:?put it in the .env file}
+      # optional lines from .env; empty means not set
+      MAILPILOT_OPERATOR_PASSWORD: ${MAILPILOT_OPERATOR_PASSWORD:-}
+      MAILPILOT_DISABLE_2FA: ${MAILPILOT_DISABLE_2FA:-}
+      MAILPILOT_SECRET_KEY: ${MAILPILOT_SECRET_KEY:-}
     volumes:
       - mailpilot_data:/data
     expose:
