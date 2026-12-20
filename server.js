@@ -34,6 +34,7 @@ import { onEvent } from './lib/bus.js';
 import { clientIp as clientIpOf, isLocalRequest, parseUA } from './lib/netutil.js';
 import { replyOf, checkReply, cleanReply } from './lib/reply.js';
 import { parseAddresses, senderFor, checkFrom, parseHeaders } from './lib/sender.js';
+import { historyItems, textsOf, surveysOf } from './lib/history.js';
 import { backupArchive, backupStatus, startBackups, BACKUP_DIR } from './lib/backup.js';
 import { restoreArchive } from './lib/restore.js';
 import { operatorDenied, emailInList, parseEmailList, accessFor, cleanAccess, ADMIN_ONLY_MESSAGE } from './lib/roles.js';
@@ -548,6 +549,7 @@ route('GET', '/api/contacts/:id/profile', ({ params }) => {
   for (const e of all(`SELECT e.type, e.created_at, l.url, k.name camp FROM events e LEFT JOIN links l ON l.id=e.link_id LEFT JOIN campaigns k ON k.id=e.campaign_id WHERE e.contact_id=? ORDER BY e.id DESC LIMIT 120`, c.id)) {
     items.push({ t: e.created_at, kind: e.type, text: e.type === 'open' ? `Opened ${e.camp ? '“' + e.camp + '”' : 'an email'}` : e.type === 'click' ? `Clicked ${e.url || 'a link'}` : e.type === 'unsub' ? 'Unsubscribed' : e.type === 'complaint' ? 'Marked as spam' : e.type });
   }
+  items.push(...historyItems(c));
   items.push({ t: c.created_at, kind: 'joined', text: `Added to MailPilot${c.source ? ` (${c.source})` : ''}` });
   items.sort((a, b) => (b.t || 0) - (a.t || 0));
   const eng = engagement(c.id);
@@ -563,7 +565,8 @@ route('GET', '/api/contacts/:id/export', ({ params }) => {
   const data = {
     exported_at: new Date().toISOString(),
     contact: { email: c.email, first_name: c.first_name, last_name: c.last_name, status: c.status, tags: tagList(c.tags), fields: safeJson(c.fields, {}), notes: c.notes || '', source: c.source || '', added_at: new Date(c.created_at).toISOString() },
-    texts: { phone: c.phone || null, sms: c.sms_status || 'none', whatsapp: c.wa_status || 'none', agreed_at: c.text_consent_at ? new Date(c.text_consent_at).toISOString() : null, agreed_how: c.text_consent_source || null, received: all('SELECT channel, sent_at, body FROM text_messages WHERE contact_id=? ORDER BY id', c.id).map((m) => ({ channel: m.channel, sent: m.sent_at ? new Date(m.sent_at).toISOString() : null, message: m.body })) },
+    texts: { phone: c.phone || null, sms: c.sms_status || 'none', whatsapp: c.wa_status || 'none', agreed_at: c.text_consent_at ? new Date(c.text_consent_at).toISOString() : null, agreed_how: c.text_consent_source || null, received: textsOf(c).reverse().map((m) => ({ channel: m.channel, status: m.status, sent: m.sent_at ? new Date(m.sent_at).toISOString() : null, message: m.body })) },
+    survey_answers: surveysOf(c).reverse().map((r) => ({ survey: r.survey, at: new Date(r.at).toISOString(), answers: r.answers })),
     lists: all('SELECT l.name FROM list_members lm JOIN lists l ON l.id=lm.list_id WHERE lm.contact_id=?', c.id).map((r) => r.name),
     emails_received: all(`SELECT m.status, m.sent_at, k.name campaign, k.subject, a.name automation FROM messages m LEFT JOIN campaigns k ON k.id=m.campaign_id LEFT JOIN automations a ON a.id=m.automation_id WHERE m.contact_id=? ORDER BY m.id`, c.id).map((r) => ({ ...r, sent_at: r.sent_at ? new Date(r.sent_at).toISOString() : null })),
     activity: all(`SELECT e.type, e.created_at, l.url FROM events e LEFT JOIN links l ON l.id=e.link_id WHERE e.contact_id=? ORDER BY e.id`, c.id).map((r) => ({ type: r.type, at: new Date(r.created_at).toISOString(), link: r.url || undefined })),

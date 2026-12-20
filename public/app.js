@@ -1050,7 +1050,7 @@ function editContact(c) {
   });
   if (c) {
     api(`/contacts/${c.id}/profile`).then((p) => {
-      const when = (t) => (t ? dt(t) : '–'), ico = { sent: '✉️', open: '👀', click: '🖱', unsub: '🚫', complaint: '⚠️', bounced: '↩️', failed: '❌', joined: '➕', queued: '⏳' };
+      const when = (t) => (t ? dt(t) : '–'), ico = { sent: '✉️', open: '👀', click: '🖱', unsub: '🚫', complaint: '⚠️', bounced: '↩️', failed: '❌', joined: '➕', queued: '⏳', text: '💬', survey: '📋' };
       $('#k-prof', m.el).innerHTML = `Engagement score <b>${p.stats.score}</b>/40 · ${p.stats.sent} emails received · ${p.stats.opens} opened and ${p.stats.clicks} clicked (last 90 days) · last opened ${when(p.stats.last_open)}`;
       $('#k-act', m.el).innerHTML = `${p.automations.length ? `<div class="field"><label>In automations</label>${p.automations.map((a) => `<div class="hint">⚡ ${esc(a.name)} — ${a.status === 'active' ? 'in progress (step ' + (a.step_index + 1) + ')' : esc(a.ended_reason || a.status)}</div>`).join('')}</div>` : ''}
         <div class="field"><label>Activity</label><div class="timeline">${p.timeline.map((x) => `<div class="tl"><span>${ico[x.kind] || '•'}</span><div>${esc(x.text)}<div class="hint">${when(x.t)}</div></div></div>`).join('') || '<span class="hint">Nothing yet.</span>'}</div></div>`;
