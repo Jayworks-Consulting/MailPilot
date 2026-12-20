@@ -190,7 +190,7 @@ export function initSettings(h) {
       ['Public address', d.public_url + (d.public_ok ? '' : ' (this computer only)')], ['Sign-in protection', d.protected ? 'On' : 'Off (this computer only)'], ['Passwords encrypted', d.encrypted ? 'Yes' : 'No'], ['Latest backup', d.backup_last || 'none yet'], ['Time zone', d.timezone]];
     el.innerHTML = `<h2>About &amp; diagnostics</h2><table style="max-width:640px">${rows.map(([k, v]) => `<tr><td style="width:220px"><b>${esc(k)}</b></td><td>${esc(String(v))}</td></tr>`).join('')}</table>
       <div class="row" style="margin-top:12px"><button id="ab-copy">Copy these details</button><span class="hint">Handy if you ask someone for help. It contains no passwords or contact details.</span></div>
-      <p class="hint">MailPilot is free software under the GNU AGPL v3.${d.source_url ? ` <a href="${esc(d.source_url)}" target="_blank" rel="noreferrer">Source code</a>` : ''}</p>`;
+      <p class="hint">MailPilot by Jayworks Consulting (jayworksconsulting@gmail.com). Free software under the GNU AGPL v3.${d.source_url ? ` <a href="${esc(d.source_url)}" target="_blank" rel="noreferrer">Source code</a>` : ''}</p>`;
     $('#ab-copy', el).onclick = async () => { try { await navigator.clipboard.writeText(rows.map(([k, v]) => `${k}: ${v}`).join('\n')); toast('Copied'); } catch { toast('Select the text and press Ctrl+C.', true); } };
     return el;
   }

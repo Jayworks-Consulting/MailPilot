@@ -12,6 +12,7 @@
     "node": ">=22.13"
   },
   "license": "AGPL-3.0-only",
+  "author": "Jayworks Consulting <jayworksconsulting@gmail.com>",
   "dependencies": {
     "@aws-sdk/client-sesv2": "^3.1165.0",
     "imapflow": "^2.11.0",

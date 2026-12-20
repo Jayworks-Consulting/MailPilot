@@ -28,9 +28,11 @@ Then open http://localhost:3417. To practise without sending anything, add a **T
 
 ## Need it installed for you?
 
-Installation, hosting setup, domain authentication (SPF, DKIM, DMARC), moving your contacts over and training are available as a paid service. [Open an issue](https://github.com/olumidebbng/MailPilot/issues/new) titled **Installation help** to ask. Issues are public, so do not put passwords, contact lists or other private details in one.
+Installation, hosting setup, domain authentication (SPF, DKIM, DMARC), moving your contacts over and training are available as a paid service from **Jayworks Consulting**: email [jayworksconsulting@gmail.com](mailto:jayworksconsulting@gmail.com). Do not send passwords or contact lists by email.
 
 ## Licence
+
+Copyright © 2026 Jayworks Consulting.
 
 MailPilot is free software under the **GNU Affero General Public License v3.0** (see [LICENSE](LICENSE)). You may use, change and share it. If you change it and let other people use it over a network, you must offer them your changed source code; set `MAILPILOT_SOURCE_URL` so the "Source code" link points to it. It comes with no warranty. You are responsible for emailing only people who agreed to hear from you.
 
