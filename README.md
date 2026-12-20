@@ -9,7 +9,30 @@ Campaigns, automations, signup forms, surveys, SMS/WhatsApp and an inbox in one 
 - **Connects:** REST API, webhooks, Zapier, and an MCP server for AI assistants.
 - **Languages:** public pages in nine languages (Hausa, Yoruba and Igbo are drafts).
 
-**Where it stops:** MailPilot does not deliver mail itself, so inbox placement depends on your sending service and domain setup. It runs as one server process with SQLite and has not been load-tested with very large lists.
+**Where it stops:** MailPilot does not deliver mail itself, so inbox placement depends on your sending service and domain setup. It runs as one server process with SQLite; see [How big can a list be?](#how-big-can-a-list-be).
+
+## Screenshots
+
+*Made-up data from the built-in practice client.*
+
+![Home](docs/screenshots/home.png)
+
+![Writing a campaign](docs/screenshots/editor.png)
+
+![Contacts](docs/screenshots/contacts.png)
+
+## How big can a list be?
+
+Tested with 100,000 contacts on a laptop (Intel i5-1135G7, Node 24), sending to the built-in Test outbox:
+
+| What | Time |
+|---|---|
+| Contacts page, search, reports | under 1.5 seconds |
+| Import 100,000 rows | 1 to 2 minutes |
+| Queue a campaign to everyone | about 17 seconds |
+| Sending, with the account set to 3,000 a minute | about 2,500 a minute |
+
+While a very large import or campaign start is running, the app does not answer anything else, including tracking and unsubscribe links, so do these at quiet times. Real sending is also limited by your provider. Larger lists have not been tested. Try your own size with `node scripts/loadtest.mjs 200000`.
 
 ## Quick start
 

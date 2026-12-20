@@ -13,3 +13,6 @@ How to Add Sending Account.txt
 run-hidden.vbs
 .env
 *.ics
+docs
+scripts
+.github

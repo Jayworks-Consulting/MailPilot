@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Paid installation
+    url: mailto:jayworksconsulting@gmail.com
+    about: Email Jayworks Consulting to have MailPilot installed for you.
+  - name: Security problem
+    url: mailto:jayworksconsulting@gmail.com
+    about: Please report security problems by email, not in a public issue.
