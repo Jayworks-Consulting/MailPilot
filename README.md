@@ -88,6 +88,8 @@ MailPilot uses the same words as other email marketing and automation tools:
 ## Start it
 Run `npm ci --omit=dev` once, then double-click **start.bat** (Windows), **start.command** (Mac), or run `node server.js`. It opens http://localhost:3417. Needs Node.js 22.13+.
 
+To give MailPilot its own app icon and window, open it in Chrome or Edge and choose **Install MailPilot** (in Edge: **… → Apps → Install this site as an app**). On a phone, once it is online, use **Add to Home Screen**.
+
 ## First 5 minutes
 1. **Settings → Add account.** Pick Gmail/Outlook/etc. (use an *app password*) or **Test mode (sandbox)** to practise — nothing is really sent; see results under **Inbox → Test Outbox**.
 2. **Contacts → Import.** Paste emails or a CSV (`email, first_name, last_name, company…`). Extra columns become `{{company}}`-style merge fields.

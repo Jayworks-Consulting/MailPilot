@@ -42,6 +42,13 @@ test('a campaign and its test send use the chosen address and headers', async ()
   const login = await fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: 'admin-password-for-tests' }) });
   cookie = (login.headers.getSetCookie?.() || []).map((c) => c.split(';')[0]).join('; ');
 
+  // the icon is public (the sign-in page uses it), and nothing else opens up with it
+  for (const [file, type] of [['/favicon.ico', 'image/x-icon'], ['/icon.svg', 'image/svg+xml'], ['/icon-192.png', 'image/png'], ['/apple-touch-icon.png', 'image/png'], ['/manifest.webmanifest', 'application/manifest+json']]) {
+    const r = await fetch(base + file, { redirect: 'manual' });
+    assert.deepEqual([r.status, r.headers.get('content-type')], [200, type], file);
+  }
+  assert.equal((await fetch(base + '/app.js', { redirect: 'manual' })).status, 302);
+
   const list = await call('POST', '/api/lists', { name: 'L' });
   await call('POST', '/api/contacts/import', { csv: 'email\nada@example.test', listId: list.id });
   const acc = await call('POST', '/api/accounts', { name: 'Outbox', type: 'sink', from_name: 'Jane', from_email: 'jane@acme.test', from_extra: 'Acme Support <support@acme.test>', per_minute: 600 });
