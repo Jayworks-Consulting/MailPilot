@@ -86,7 +86,7 @@ MailPilot uses the same words as other email marketing and automation tools:
 | **Deliverability** | Whether email reaches the inbox: authentication (SPF, DKIM, DMARC), blocklists, bounce and complaint rates. |
 
 ## Start it
-Run `npm ci --omit=dev` once, then double-click **start.bat** (Windows), **start.command** (Mac), or run `node server.js`. It opens http://localhost:3417. Needs Node.js 22.13+.
+Run `npm ci --omit=dev` once, then double-click **start.bat** (Windows), **start.command** (Mac), or run `node server.js`. Then use MailPilot at http://localhost:3417 (start.bat and start.command open it for you). Needs Node.js 22.13+.
 
 To give MailPilot its own app icon and window, open it in Chrome or Edge and choose **Install MailPilot** (in Edge: **… → Apps → Install this site as an app**). On a phone, once it is online, use **Add to Home Screen**.
 
@@ -143,7 +143,7 @@ If you run email marketing for more than one company, give each one their own **
 ## Locations (countries and cities)
 
 MailPilot can show which countries and cities your readers open from.
-- **Turn it on:** Settings → Connections → **Locations** → **Download city database** (about 125 MB) or **country-only** (about 8 MB, a good choice on a small server). It is a free file from [DB-IP](https://db-ip.com) (CC BY 4.0) that is saved in your data folder and read from there. Nothing is sent to any service, and the file stays on your own computer or server. Press **Update** now and then (it is refreshed monthly). Prefer MaxMind GeoLite2? Put its `.mmdb` file on the server and set `MAILPILOT_GEO_DB` to its path.
+- **Turn it on:** Settings → Data & privacy → **Locations** → **Download city database** (about 125 MB) or **country-only** (about 8 MB, a good choice on a small server). It is a free file from [DB-IP](https://db-ip.com) (CC BY 4.0) that is saved in your data folder and read from there. Nothing is sent to any service, and the file stays on your own computer or server. Press **Update** now and then (it is refreshed monthly). Prefer MaxMind GeoLite2? Put its `.mmdb` file on the server and set `MAILPILOT_GEO_DB` to its path.
 - **What is kept:** only an approximate place (country, region, city) next to each open or click, and the contact's latest place. **The reader's IP address is never saved.** Switch **Record where readers are** off at any time. In some countries a place counts as personal data, so mention it in your privacy policy.
 - **Where you see it:** Analytics → **Where in the world** (countries and cities for opens and clicks); the **Contacts** page shows 📍 under each person and has a **country filter**; the contact's window shows where they last opened an email; and the contact export has country, region and city columns.
 - **What cannot be placed:** Gmail, Yahoo and Apple Mail's privacy feature open emails through their own servers, so those readers show as "not placed" (Analytics says how many). A place is approximate: usually the town, sometimes only the region.
@@ -217,18 +217,9 @@ MailPilot can show which countries and cities your readers open from.
   - *Note:* a few words to the client at the top.
   - *Options:* compare by default, whether the client can choose the period on their link, and which period their link starts on.
 - **Suggested next steps:** plain-language advice based on the numbers (for example, clean the list when bounces are high, or schedule the next send for the day and hour when most opens happen).
-- **Share:** a private report link that can expire (7, 30, 90 days or a year) and shows how many times it was opened and when; the client portal; or an automatic weekly or monthly email of the report.
+- **Share:** a private report link the client can open without a password (totals only, never contact email addresses; MailPilot must be reachable online). It can expire (7, 30, 90 days or a year) and shows how many times it was opened and when; the client portal; or an automatic weekly or monthly email of the report.
 - **Download:** print or save as PDF, campaigns as CSV, or the key numbers as CSV.
 - **All clients:** one page with every active client side by side for the same period: totals, each client's open, click, unsubscribe and bounce rates with change since the previous period, list growth, and whether they hit their goals. Click a client to open their report. Download it as CSV.
-
-## Client reports
-
-**Reports** (in the left menu) builds a clean summary for the client you are working on: emails sent and delivered, open and click rate, unsubscribes and bounces, each compared with the previous period; plain-English highlights; an activity chart; every campaign's results; most clicked links; list growth; and the best times people read.
-
-- Pick a period (last 7/30/90 days, this or last month, or custom dates).
-- **Print / Save as PDF** uses your browser's print dialog; **Campaigns (CSV)** downloads the table.
-- **Notes & branding** adds your name/agency and logo ("Prepared by") and a short note to the client at the top of their report.
-- **Share with client** makes a private link the client can open without a password. It shows totals only (never contact email addresses), the client can change the period, and you can renew or switch it off any time. For clients to open it, MailPilot must be reachable online (set your public web address in Settings).
 
 ## Client approval
 
@@ -237,7 +228,7 @@ For client work, open a campaign's last step (**Review & send**) and press **Sen
 - **Nothing sends until it is approved.** The Send button stays locked, and a scheduled campaign that is not approved goes back to a draft instead of sending.
 - **Editing cancels the approval.** If you change the subject, body, audience or sender after they approve, it needs approving again. Put the change back and the approval returns.
 - **Changes requested?** Their comment shows on the campaign. Edit it, press **Send for approval again**, and they use the same link (a history of rounds is kept).
-- **You are told:** a 💬 appears in the client switcher and on the campaign list, and (if you set "Email me when something needs attention" in Settings) you get an email.
+- **You are told:** a 💬 appears in the client switcher and on the campaign list, and (if you turned on notifications under **Settings → General → Notifications**) you get an email.
 - **Approved by phone or email instead?** Press **Mark as approved (outside MailPilot)** to record it.
 - Make a **New link** or **Stop requiring approval** at any time. For clients to open the link, MailPilot must be reachable online (set your public web address in Settings).
 
@@ -409,7 +400,7 @@ Instead of `template` (name or number) you can send `subject` with `html` or `te
 
 ## Connecting other tools (API and webhooks)
 
-In **Settings → Connect other tools**, each client can have **API keys** (a website form, Zapier or Make can then add contacts, add or remove tags, unsubscribe, and read lists) and **webhooks** (MailPilot calls your URL when someone subscribes or unsubscribes, a tag is added, an email bounces, a client approves, a campaign finishes, and more; opens and clicks are available too). A key only ever sees its own client. Webhooks are signed (HMAC-SHA256), retried if your tool is down, and cannot be pointed at private networks. The API is rate-limited to 120 requests a minute per key, and people who unsubscribed can never be added back through it.
+In **Settings → Connect other tools**, each client can have **API keys** (a website form, Zapier or Make can then add contacts, add or remove tags, unsubscribe, and read lists) and **webhooks** (MailPilot calls your URL when someone subscribes or unsubscribes (imported contacts count as joining a list, not as subscribing), a tag is added, an email bounces, a client approves, a campaign finishes, and more; opens and clicks are available too). A key only ever sees its own client. Webhooks are signed (HMAC-SHA256), retried if your tool is down, and cannot be pointed at private networks. The API is rate-limited to 120 requests a minute per key, and people who unsubscribed can never be added back through it.
 
 ## Encrypted passwords
 Sending-account passwords, webhook secrets and the Google sign-in secret are stored **encrypted** (AES-256). The key is not inside the databases or backups, so a copied database or a downloaded backup does not reveal them. It lives in `secret.key` in the data folder, or comes from the `MAILPILOT_SECRET_KEY` setting if you set one (use that on hosting platforms). Passwords saved by older versions are encrypted automatically the next time MailPilot starts, including older backup copies.
@@ -443,12 +434,12 @@ A three-pane mailbox: **folders** (with unread counts) on the left, the **messag
 (Tested against a test IMAP server; try it with your own mailbox before relying on it.)
 
 ## What's inside
-- HTML and plain-text emails, **drag & drop visual builder** (heading, text, image, button, 2 columns, divider, space) or raw HTML code, live preview, spam/quality checklist, 5 starter templates, saved templates
+- HTML and plain-text emails, **drag & drop visual builder** (heading, text, image, button, 2 columns, divider, space) or raw HTML code, live preview, spam/quality checklist, 17 starting layouts, 62 ready-made emails, saved templates
 - Personalisation: `{{first_name|there}}`, `{{last_name}}`, `{{email}}`, custom fields
 - Lists, tags, CSV import/export, dedupe + validation, automatic unsubscribe handling
 - Campaigns: scheduling, pause/resume, A/B subject test, pacing + daily limits, retry on temporary errors, bounce marking
 - Tracking: opens, link clicks, unsubscribes, per-link and per-recipient report
-- Automations: welcome/drip series triggered when a contact joins a list
+- Automations: welcome and drip series started by joining a list, a tag, a signup, a date, a click and more
 - Inbox (IMAP) with reply, quick one-off emails, Test Outbox
 
 ## More delivery tooling
@@ -478,7 +469,7 @@ Show a block only to the people it is for, in the subject, the email body (HTML 
 A condition is one or more tests joined by `and` / `or` (`and` binds tighter; no brackets). A test is a field on its own (is it filled in?), or a field and a comparison: `=`, `is`, `is not`, `!=`, `contains`, `not contains`, `starts with`, `ends with`, `>`, `>=`, `<`, `<=`, `is empty`, `is set`. `tag` means "has this tag" and `list` means "is on a list with this name". Capitals do not matter and numbers compare as numbers. Blocks can sit inside each other up to 5 deep. In the editor, **＋ Insert personalisation…** has two ready-made examples. An email whose conditions cannot be read (for example a missing `{{/if}}`) is flagged in the editor's checks, cannot be sent, and the message says what is wrong. This is a fixed set of comparisons, not a scripting language.
 
 ## More bounce sources
-Settings → Integrations lists an address for each provider that can report bounces, complaints and unsubscribes: SendGrid, Mailgun, Brevo, ZeptoMail, Amazon SES and now **Postmark, Resend, Mailjet and MailerSend**. For anything else there is a **generic address** (`{"event":"hard_bounce","email":"person@example.com"}`; events `hard_bounce`, `soft_bounce`, `complaint`, `unsubscribe`; a list works too) and the API call `POST /api/v1/bounces` with the same body, so your own system can report what happened to an address. Hard bounces and complaints stop the address; soft bounces are counted (see Soft bounces).
+**Settings → Sending → Bounce & complaint webhooks** lists an address for each provider that can report bounces, complaints and unsubscribes: SendGrid, Mailgun, Brevo, ZeptoMail, Amazon SES and now **Postmark, Resend, Mailjet and MailerSend**. For anything else there is a **generic address** (`{"event":"hard_bounce","email":"person@example.com"}`; events `hard_bounce`, `soft_bounce`, `complaint`, `unsubscribe`; a list works too) and the API call `POST /api/v1/bounces` with the same body, so your own system can report what happened to an address. Hard bounces and complaints stop the address; soft bounces are counted (see Soft bounces).
 
 ## Languages for public pages
 Settings → General → **Language of public pages** sets the language of everything your subscribers see that you did not write yourself: the unsubscribe, preference, download-my-data and delete-my-data pages, signup forms (field names, button and small print), the public archive and its RSS feed, "not found" pages, and the standard words in an email footer and in the "view in browser" line. Choose **English, Français, Español, Português, Deutsch, العربية** (right to left), **Hausa, Yorùbá** or **Igbo**, or **match each visitor's browser**, which falls back to English. Email footers cannot know a reader's browser, so with "match each visitor" they stay in English. Anything you wrote (subjects, email bodies, form titles, a footer wording you changed, a button label you chose) is never translated. MailPilot's own screens stay in English. Hausa, Yorùbá and Igbo were written without a native reviewer and are marked **draft**: please have a speaker read them before relying on them. To add a language, add a block to `lib/i18n.js`; a test checks that every language has every word.
@@ -510,7 +501,7 @@ A **soft bounce** is a temporary refusal: a full inbox, a busy server, greylisti
 3. **Warm-up mode** (per account, in Settings) — starts at ~20 emails/day and grows ~35% daily; campaigns continue automatically across days.
 4. **Auto-pause** — a campaign pauses itself if >2% bounce (after 50 emails) or spam complaints exceed 0.1%.
 5. **Bounce & complaint reader** — scans your inbox (IMAP) every 10 minutes for bounce/complaint reports and suppresses those contacts.
-6. **Suppression list** — global suppression list (unsubscribes, bounces, complaints, invalid). Imports and sends always honour it.
+6. **Suppression list** — a suppression list for each client (unsubscribes, bounces, complaints, invalid). Imports and sends always honour it.
 
 ## Power features
 - **Send through Amazon SES, SendGrid or Mailgun** (Settings → Add account). Best for big lists: faster, and the provider manages IP reputation. Bounces/complaints flow back via the webhook URLs shown in Settings (needs a public web address).
@@ -537,9 +528,9 @@ A **soft bounce** is a temporary refusal: a full inbox, a busy server, greylisti
 
 - **Auto-detect server settings:** in *Settings → Add account*, type your email address and press **Find** (or just tab out of the From email box). MailPilot checks its known-provider list, the Mozilla Thunderbird settings database, your domain's own autoconfig, your MX/SRV records, and finally probes common server names — then fills in SMTP plus IMAP **or POP3** (you can swap between them). POP3 accounts can read the Inbox; catching bounces automatically needs IMAP.
 
-- **Per-campaign tools:** on the Campaigns list and on each campaign's page you can **Analyze** (open/click rates, funnel, opens over time, best hour, results by email provider, top links, most engaged people, delivery problems, plain-language insights), **Edit** (drafts and scheduled; sent campaigns can be renamed or copied), **Duplicate**, **Copy content to a template**, **Export recipients (CSV)**, **Delete**, and create a **Follow-up** draft for people who didn't open, didn't click, or opened but didn't click.
+- **Per-campaign tools:** on each campaign's page (and most of them from the **⋯** menu on the Campaigns list) you can **Analyze** (open/click rates, funnel, opens over time, best hour, results by email provider, top links, most engaged people, delivery problems, plain-language insights), **Edit** (drafts and scheduled; sent campaigns can be renamed or copied), **Duplicate**, **Save as template**, **Export recipients (CSV)**, **Delete**, and create a **Follow-up** draft for people who didn't open, didn't click, or opened but didn't click.
 
-- **Wrong login alerts:** saving an account immediately tests the username/password and tells you plainly if it is wrong. If a login breaks later (changed password, revoked app password), MailPilot stops sending from that account, keeps the emails queued, pauses affected campaigns, shows a red banner on every page with a **Fix now** button, can pop up a desktop notification, and (if you set *Email me when a login breaks* in Settings) emails you from one of your other working accounts. Campaigns resume by themselves once the login is fixed. Accounts are re-checked every 30 minutes.
+- **Wrong login alerts:** saving an account immediately tests the username/password and tells you plainly if it is wrong. If a login breaks later (changed password, revoked app password), MailPilot stops sending from that account, keeps the emails queued, pauses affected campaigns, shows a red banner on every page with a **Fix now** button, can pop up a desktop notification, and (if you turned on notifications under **Settings → General → Notifications**) emails you from one of your other working accounts. Campaigns resume by themselves once the login is fixed. Accounts are re-checked every 30 minutes.
 
 - **Sign in with Google:** *Settings → Security → Sign in with Google* (free; needs a Google Cloud OAuth Client ID + secret, steps are shown in the app). Only Google accounts or domains you list can get in; the first sign-in by a listed person creates their access (sign-up). Works alongside the password. Uses OpenID Connect with PKCE, verifies Google's signed token (signature, audience, expiry, nonce, verified email), and you can remove a person's access any time. Server settings can also be given as env vars: `MAILPILOT_GOOGLE_CLIENT_ID`, `MAILPILOT_GOOGLE_CLIENT_SECRET`, `MAILPILOT_GOOGLE_ALLOWED`.
 
@@ -549,4 +540,4 @@ A **soft bounce** is a temporary refusal: a full inbox, a busy server, greylisti
 - **Deliverability:** free Gmail/Outlook accounts have daily caps (~300–500). For large lists use an SMTP service (Brevo, Amazon SES, Mailgun…) with your own domain's SPF/DKIM/DMARC set up.
 - **Compliance:** only email people who opted in. Add your postal address in Settings; every email gets an unsubscribe link and List-Unsubscribe header automatically.
 - Provider webhooks are protected by a secret in the URL (SNS message signatures are not verified) — keep those URLs private.
-- Data lives in `data/` (SQLite). SMTP passwords are stored there unencrypted — protect that folder.
+- Data lives in `data/` (SQLite). Sending-account passwords and keys are stored encrypted, but the key is in the same folder, so protect it (see the security section above).

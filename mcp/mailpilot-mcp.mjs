@@ -8,7 +8,7 @@
 // send stays a decision a person makes in MailPilot.
 //
 // Setup (Settings → Connect other tools → "Use with Claude and other AI assistants" shows the exact text):
-//   command: node   args: ["<this file>"]   env: MAILPILOT_URL=http://localhost:3000  MAILPILOT_API_KEY=mp_1_...
+//   command: node   args: ["<this file>"]   env: MAILPILOT_URL=http://localhost:3417  MAILPILOT_API_KEY=mp_1_...
 // No packages to install: this file speaks the protocol itself.
 import { pathToFileURL } from 'node:url';
 
@@ -72,7 +72,7 @@ export function createServer({ url, key, fetchImpl = fetch } = {}) {
 
 // ---- run over stdin/stdout when started directly
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const handle = createServer({ url: process.env.MAILPILOT_URL || 'http://localhost:3000', key: process.env.MAILPILOT_API_KEY || '' });
+  const handle = createServer({ url: process.env.MAILPILOT_URL || 'http://localhost:3417', key: process.env.MAILPILOT_API_KEY || '' });
   let buf = '';
   const reply = (o) => process.stdout.write(JSON.stringify(o) + '\n');
   const run = async (line) => {

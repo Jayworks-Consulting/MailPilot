@@ -106,7 +106,7 @@ Good for a quick demo only. Links stop working whenever your computer is off, an
 2. Press **Test email ports from this server** and follow the advice.
 3. **Settings → Add account:** add SendGrid, Mailgun or Amazon SES and press **Test**.
 4. Create a client, a small list containing **your own** email, and send yourself a campaign.
-5. Open it on your phone: do **opens and clicks** show up? Open **Reports → Share with client** and **Send for approval** links in a private window.
+5. Open it on your phone: do **opens and clicks** show up? Open **Reports → Share ▾ → Private report link** and **Send for approval** links in a private window.
 
 ## Keeping your data safe
 
@@ -127,4 +127,4 @@ Good for a quick demo only. Links stop working whenever your computer is off, an
 
 ## Locations on a server
 
-The optional location database (Settings → Connections → Locations) is saved in the data folder under `geo/`. The city file needs about 125 MB of disk, so on a small plan choose the country-only file (about 8 MB), or make sure the persistent disk has room. It is read from disk a few kilobytes at a time, so it does not use much memory. It is not part of backups (you can download it again in one click), and it is not touched by a restore. To use your own MaxMind GeoLite2 file instead, upload it to the server and set `MAILPILOT_GEO_DB` to its path.
+The optional location database (Settings → Data & privacy → Locations) is saved in the data folder under `geo/`. The city file needs about 125 MB of disk, so on a small plan choose the country-only file (about 8 MB), or make sure the persistent disk has room. It is read from disk a few kilobytes at a time, so it does not use much memory. It is not part of backups (you can download it again in one click), and it is not touched by a restore. To use your own MaxMind GeoLite2 file instead, upload it to the server and set `MAILPILOT_GEO_DB` to its path.

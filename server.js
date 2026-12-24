@@ -24,7 +24,7 @@ import { lookupIp, geoEnabled, geoStatus, startDownload, removeGeo, setGeoEnable
 import { contentHash, approvalState, approvalRounds, requestApproval, manualApprove, markSeen, hasUnseen, decide } from './lib/approvals.js';
 import { approvalPage } from './lib/approvalPage.js';
 import net from 'node:net';
-import { enroll, fireTrigger, addTags, removeTags, tagList, cleanSteps, cleanConfig, triggersOf, configOf, enrollExisting, automationStats, runDateTriggers, cleanFlow, compileFlow, decompileSteps, remapEnrollments } from './lib/automations.js';
+import { enroll, fireTrigger, addTags, removeTags, tagList, cleanSteps, cleanConfig, triggersOf, configOf, enrollExisting, automationStats, runDateTriggers, cleanFlow, compileFlow, decompileSteps, remapEnrollments, remapMessages } from './lib/automations.js';
 import { emit } from './lib/bus.js';
 import { getSchedule, saveSchedule, nextSend, sendReportNow } from './lib/reportSchedule.js';
 import { portalData, portalPage } from './lib/portal.js';
@@ -71,12 +71,18 @@ const send = (res, code, body, type = 'application/json') => {
   res.writeHead(code, { 'Content-Type': type + (type.startsWith('text') || type === 'application/json' ? '; charset=utf-8' : ''), 'Cache-Control': 'no-store' });
   res.end(type === 'application/json' ? JSON.stringify(body) : body);
 };
-const readBody = (req) => new Promise((resolve, reject) => {
+const readBody = (req, max = 30e6) => new Promise((resolve, reject) => {   // pages anyone can reach pass a small limit
   const chunks = []; let size = 0;
-  req.on('data', (c) => { size += c.length; if (size > 30e6) { reject(new Error('Body too large')); req.destroy(); } else chunks.push(c); });
+  req.on('data', (c) => { size += c.length; if (size > max) { reject(Object.assign(new Error('Body too large'), { status: 413 })); req.destroy(); } else chunks.push(c); });
   req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
   req.on('error', reject);
 });
+/** Did another website send this? An Origin that cannot be read (browsers send "null") counts as another website. */
+function crossOrigin(req) {
+  const o = req.headers.origin;
+  if (!o) return false;
+  try { return new URL(o).host !== req.headers.host; } catch { return true; }
+}
 const readBinary = (req, max) => new Promise((resolve, reject) => {
   const chunks = []; let size = 0;
   req.on('data', (c) => { size += c.length; if (size > max) { reject(Object.assign(new Error('That file is too large to restore here.'), { status: 413 })); req.destroy(); } else chunks.push(c); });
@@ -106,9 +112,10 @@ function parseCSV(text) {
   }
   row.push(cur);
   if (row.some((c) => c.trim() !== '')) rows.push(row);
-  return rows;
+  return rows.map((r) => r.map((c) => c.replace(/^'(?=[=+\-@])/, '')));   // the guard csvCell adds comes off again
 }
-const csvCell = (v) => { v = String(v ?? ''); return /[",\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };
+// A value starting with = + - or @ is run as a formula by spreadsheets, and anyone can type one into a signup form.
+const csvCell = (v) => { v = String(v ?? ''); if (/^[=+\-@\t\r]/.test(v) && !/^[+-]?[\d\s().-]+$/.test(v)) v = "'" + v; return /[",\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };
 const snake = (s) => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
 
 /** What an import may do with the people in the file. Everything but "add" and "new" leaves new people out of your contacts. */
@@ -460,7 +467,11 @@ route('PUT', '/api/lists/:id', ({ params, body }) => {
 route('GET', '/api/privacy', () => privacyView());
 route('PUT', '/api/privacy', ({ body }) => savePrivacy(body));
 // deleting a list never deletes the people in it
-route('DELETE', '/api/lists/:id', ({ params }) => { const n = get('SELECT COUNT(*) n FROM list_members WHERE list_id=?', params.id).n; run('DELETE FROM lists WHERE id=?', params.id); return { ok: true, people: n }; });
+// a campaign that has not finished must not lose the list or segment it points at: an exclusion that vanished would email the excluded people
+const inUse = (key, id) => [...all("SELECT name, audience FROM campaigns WHERE status<>'sent' AND COALESCE(status,'')<>'cancelled'"), ...all("SELECT name, audience FROM text_campaigns WHERE status<>'sent' AND COALESCE(status,'')<>'cancelled'")]
+  .filter((c) => (safeJson(c.audience, {})[key] || []).map(Number).includes(Number(id))).map((c) => `“${c.name}”`);
+const mustBeFree = (names, what) => need(!names.length, `This ${what} is used by ${names.slice(0, 3).join(', ')}${names.length > 3 ? ' and others' : ''}. Take it out of the audience there first.`);
+route('DELETE', '/api/lists/:id', ({ params }) => { mustBeFree(inUse('excludeLists', params.id), 'list'); const n = get('SELECT COUNT(*) n FROM list_members WHERE list_id=?', params.id).n; run('DELETE FROM lists WHERE id=?', params.id); return { ok: true, people: n }; });
 // merge one list into another: everyone moves across, the old list goes away, and forms / automations / campaigns that used it now use the other one
 route('POST', '/api/lists/:id/merge', ({ params, body }) => {
   const from = Number(params.id), into = Number(body.into);
@@ -468,14 +479,29 @@ route('POST', '/api/lists/:id/merge', ({ params, body }) => {
   const a = need(get('SELECT * FROM lists WHERE id=?', from), 'That list no longer exists.'), b = need(get('SELECT * FROM lists WHERE id=?', into), 'The list to merge into no longer exists.');
   let moved = 0;
   tx(() => {
+    // someone who opted out of the old list stays opted out, unless they are already on the other one in their own right
+    run('INSERT OR IGNORE INTO list_optouts(contact_id,list_id,at) SELECT contact_id, ?, at FROM list_optouts WHERE list_id=? AND contact_id NOT IN (SELECT contact_id FROM list_members WHERE list_id=?)', into, from, into);
     moved = get('SELECT COUNT(*) n FROM list_members WHERE list_id=? AND contact_id NOT IN (SELECT contact_id FROM list_members WHERE list_id=?)', from, into).n;
     run('INSERT OR IGNORE INTO list_members(list_id,contact_id) SELECT ?, contact_id FROM list_members WHERE list_id=?', into, from);
     run('UPDATE forms SET list_id=? WHERE list_id=?', into, from);
     run('UPDATE automations SET trigger_list_id=? WHERE trigger_list_id=?', into, from);
-    for (const c of all('SELECT id, audience FROM campaigns')) {
-      const aud = safeJson(c.audience, {});
-      if (Array.isArray(aud.lists) && aud.lists.includes(from)) { aud.lists = [...new Set(aud.lists.map((x) => (x === from ? into : x)))]; run('UPDATE campaigns SET audience=? WHERE id=?', JSON.stringify(aud), c.id); }
+    const swap = (ids) => [...new Set(ids.map((x) => (Number(x) === from ? into : x)))];
+    for (const table of ['campaigns', 'text_campaigns']) for (const c of all(`SELECT id, audience FROM ${table}`)) {
+      const aud = safeJson(c.audience, {}); let changed = false;
+      for (const k of ['lists', 'excludeLists']) if (Array.isArray(aud[k]) && aud[k].map(Number).includes(from)) { aud[k] = swap(aud[k]); changed = true; }
+      if (changed) run(`UPDATE ${table} SET audience=? WHERE id=?`, JSON.stringify(aud), c.id);
     }
+    // triggers, goals, list steps and conditions in automations, and segment rules
+    const repoint = (v) => {
+      if (!v || typeof v !== 'object') return v;
+      for (const x of Object.values(v)) repoint(x);
+      if (Number(v.list_id) === from) v.list_id = into;
+      if (v.type === 'list') for (const k of ['add', 'remove']) if (Number(v[k]) === from) v[k] = into;
+      if ((v.type === 'in_list' || v.type === 'not_in_list' || v.field === 'in_list' || v.field === 'not_in_list' || v.kind === 'in_list') && Number(v.id) === from) v.id = into;
+      return v;
+    };
+    for (const a of all('SELECT id, steps, config FROM automations')) run('UPDATE automations SET steps=?, config=? WHERE id=?', JSON.stringify(repoint(safeJson(a.steps, []))), JSON.stringify(repoint(safeJson(a.config, {}))), a.id);
+    for (const g of all('SELECT id, rules FROM segments')) run('UPDATE segments SET rules=? WHERE id=?', JSON.stringify(repoint(safeJson(g.rules, []))), g.id);
     run('DELETE FROM lists WHERE id=?', from);
   });
   return { ok: true, moved, from: a.name, into: b.name };
@@ -944,7 +970,7 @@ route('PUT', '/api/automations/:id', ({ params, body }) => {
   checkStepSenders(steps, body.account_id);
   const before = safeJson(cur.steps, []), oldOwner = configOf(cur).flow ? compileFlow(configOf(cur).flow).owner : decompileSteps(before)?.owner;
   run('UPDATE automations SET name=?, account_id=?, trigger_list_id=?, active=?, steps=?, config=? WHERE id=?', need(String(body.name || '').trim(), 'Give the automation a name.'), body.account_id || null, mainList(cfg), body.active ? 1 : 0, JSON.stringify(steps), JSON.stringify(cfg), params.id);
-  if (map && oldOwner) remapEnrollments(cur.id, oldOwner, map); // people part-way through stay on the same step even if steps were added or removed before it
+  if (map && oldOwner) { remapEnrollments(cur.id, oldOwner, map); remapMessages(cur.id, oldOwner, map); } // people part-way through stay on the same step even if steps were added or removed before it
   if (body.active && cfg.triggers.some((t) => t.type === 'date')) runDateTriggers(true); // birthdays etc. that match today start right away
   return { ok: true };
 });
@@ -1246,15 +1272,16 @@ route('POST', '/api/bounces/scan', async () => {
   return { results: await scanAll() };
 });
 
-let verifyJob = null;
+const verifyJobs = new Map();   // one check at a time for each client, and each sees only its own
 route('POST', '/api/verify/start', ({ body }) => {
-  if (verifyJob && !verifyJob.done) return { already: true };
+  const running = verifyJobs.get(currentWs());
+  if (running && !running.done) return { already: true };
   const rows = body.listId
     ? all("SELECT c.id, c.email FROM contacts c JOIN list_members lm ON lm.contact_id=c.id WHERE lm.list_id=? AND c.status='subscribed'", body.listId)
     : all("SELECT id, email FROM contacts WHERE status='subscribed'");
   need(rows.length, 'No subscribed contacts to check.');
-  verifyJob = { done: false, total: rows.length, progress: 0, problems: [] };
-  const job = verifyJob;
+  const job = { done: false, total: rows.length, progress: 0, problems: [] };
+  verifyJobs.set(currentWs(), job);
   verifyMany(rows, (d) => { job.progress = d; }).then((res) => {
     tx(() => res.forEach((r, i) => {
       run('UPDATE contacts SET verify=?, verify_note=? WHERE id=?', r.status, r.reasons.join('; ') + (r.suggestion ? ` → did you mean ${r.suggestion}?` : ''), rows[i].id);
@@ -1265,7 +1292,7 @@ route('POST', '/api/verify/start', ({ body }) => {
   }).catch((e) => { job.done = true; job.error = e.message; });
   return { started: true, total: rows.length };
 });
-route('GET', '/api/verify/status', () => (verifyJob ? { ...verifyJob, problems: verifyJob.problems.slice(0, 200) } : { none: true }));
+route('GET', '/api/verify/status', () => { const job = verifyJobs.get(currentWs()); return job ? { ...job, problems: job.problems.slice(0, 200) } : { none: true }; });
 route('POST', '/api/verify/apply', ({ body }) => {
   const levels = body.includeRisky ? ['invalid', 'risky'] : ['invalid'];
   const rows = all(`SELECT id, email FROM contacts WHERE status='subscribed' AND verify IN (${levels.map(() => '?').join(',')})`, ...levels);
@@ -1291,7 +1318,7 @@ route('GET', '/api/segments', () => all('SELECT * FROM segments ORDER BY name').
 const checkedRules = (r) => { try { validateRules(r || []); } catch (e) { e.status = 400; throw e; } return r || []; };
 route('POST', '/api/segments', ({ body }) => ({ id: Number(run('INSERT INTO segments(name,match,rules,created_at) VALUES(?,?,?,?)', need(body.name?.trim(), 'Give the segment a name.'), body.match === 'any' ? 'any' : 'all', JSON.stringify(checkedRules(body.rules)), now()).lastInsertRowid) }));
 route('PUT', '/api/segments/:id', ({ params, body }) => { run('UPDATE segments SET name=?, match=?, rules=? WHERE id=?', need(body.name?.trim(), 'Give the segment a name.'), body.match === 'any' ? 'any' : 'all', JSON.stringify(checkedRules(body.rules)), params.id); return { ok: true }; });
-route('DELETE', '/api/segments/:id', ({ params }) => { run('DELETE FROM segments WHERE id=?', params.id); return { ok: true }; });
+route('DELETE', '/api/segments/:id', ({ params }) => { mustBeFree([...inUse('excludeSegments', params.id), ...inUse('segments', params.id)], 'segment'); run('DELETE FROM segments WHERE id=?', params.id); return { ok: true }; });
 route('POST', '/api/segments/preview', ({ body }) => {
   try {
     const rows = segmentContacts({ match: body.match, rules: body.rules || [] });
@@ -1584,9 +1611,9 @@ async function handleApproval(req, res, url) {
   }
   if (m[2] === 'decide' && req.method === 'POST') {
     const o = req.headers.origin;
-    if (o && new URL(o).host !== req.headers.host) return json(403, { error: 'Cross-origin request blocked' });
+    if (crossOrigin(req)) return json(403, { error: 'Cross-origin request blocked' });
     if (tooManyReviews(clientIp(req))) return json(429, { error: 'Too many attempts. Please try again later.' });
-    const raw = await readBody(req);
+    const raw = await readBody(req, 40000);
     if (raw.length > 8000) return json(413, { error: 'Too large' });
     const b = safeJson(raw, {});
     try {
@@ -1704,7 +1731,7 @@ async function handleV1(req, res, url) {
   if (!key) return json(401, { error: 'Missing or invalid API key. Send it as the header  Authorization: Bearer <your key>' });
   try {
     let body = {};
-    if (req.method === 'POST') { const raw = await readBody(req); if (raw.length > 200000) return json(413, { error: 'That request is too large.' }); body = raw.trim() ? JSON.parse(raw) : {}; }
+    if (req.method === 'POST') { const raw = await readBody(req, 400000); if (raw.length > 200000) return json(413, { error: 'That request is too large.' }); body = raw.trim() ? JSON.parse(raw) : {}; }
     const [code, out] = await v1Route(req.method, url.pathname.slice(7), Object.fromEntries(url.searchParams), body, key);
     return json(code, out);
   } catch (e) { return json(e instanceof SyntaxError ? 400 : e.status || 500, { error: e instanceof SyntaxError ? 'The request body must be JSON.' : e.message }); }
@@ -1841,7 +1868,8 @@ route('POST', '/api/texts/delivery-reports', async () => {
   need(/^https:\/\/(?!localhost|127\.)/i.test(kudiHook()), 'Delivery reports need MailPilot online at a public https address. See Settings → Hosting & backup.');
   try { return await texts.registerKudiReports(kudiHook()); } catch (e) { textErr(e); }
 });
-route('GET', '/api/texts/settings', () => ({ ...texts.textSettingsView(), webhook: textHook(), ready: { sms: texts.channelReady('sms'), whatsapp: texts.channelReady('whatsapp') } }));
+// the webhook address carries the secret that lets a provider report bounces: not for operators
+route('GET', '/api/texts/settings', ({ actor }) => ({ ...texts.textSettingsView(), webhook: actor?.role === 'operator' ? '' : textHook(), ready: { sms: texts.channelReady('sms'), whatsapp: texts.channelReady('whatsapp') } }));
 route('PUT', '/api/texts/settings', ({ body }) => { try { texts.saveTextSettings(body); } catch (e) { textErr(e); } webhookSecret(); return { ...texts.textSettingsView(), webhook: textHook(), ready: { sms: texts.channelReady('sms'), whatsapp: texts.channelReady('whatsapp') } }; });
 route('POST', '/api/texts/test', async ({ body }) => { try { return await texts.sendSingle({ to: body.to, body: body.body || 'Test message from MailPilot.', channel: body.channel === 'whatsapp' ? 'whatsapp' : 'sms', baseUrl: baseUrl(), secret: getSetting('webhook_secret') }); } catch (e) { textErr(e); } });
 route('POST', '/api/texts/preview', ({ body }) => {                                        // what one person will get, and how many messages it is billed as
@@ -2244,7 +2272,7 @@ async function handlePublic(req, res, url) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(renderForm(f, { lang: pageLang(req.headers['accept-language']), embed: url.searchParams.get('embed') === '1', source: src, captcha: captchaHtml() })); return true;
     }
     if (req.method !== 'POST') { send(res, 405, 'Method not allowed', 'text/plain'); return true; }
-    const raw = await readBody(req);
+    const raw = await readBody(req, 100000);
     if (raw.length > 20000) { send(res, 413, 'Too large', 'text/plain'); return true; }
     const ct = String(req.headers['content-type'] || ''), wantsJson = ct.includes('json') || /application\/json/.test(String(req.headers.accept || ''));
     const sp = ct.includes('json') ? null : new URLSearchParams(raw), data = sp ? Object.fromEntries(sp) : safeJson(raw, {});
@@ -2378,6 +2406,8 @@ const googleRedirect = () => baseUrl().replace(/\/$/, '') + '/auth/google/callba
 const oauthStates = new Map(); // state -> { nonce, verifier, exp }
 const emailAllowed = (email, list) => { const e = email.toLowerCase(), dom = '@' + e.split('@')[1]; return list.some((x) => x === e || x === dom || x === '*' + dom); };
 const revokeSessions = (email) => { for (const [t, s] of sessions) if (s.email === email) sessions.delete(t); };
+/** After the access lists change, people already signed in get what the lists now say: nothing, or a different role. */
+const recheckSessions = () => { for (const [t, s] of sessions) if (s.email) { if (!emailAllowed(s.email, googleCfg().allowed)) sessions.delete(t); else s.role = emailInList(s.email, googleOperators()) ? 'operator' : 'admin'; } };
 const b64j = (x) => JSON.parse(Buffer.from(x, 'base64url').toString('utf8'));
 
 async function verifyIdToken(idToken, clientId, nonce) {
@@ -2417,7 +2447,7 @@ function loginBlocked(ip) {
   const t = Date.now(), arr = (fails.get(ip) || []).filter((x) => t - x < 900000);
   globalFails = globalFails.filter((x) => t - x < 900000);
   fails.set(ip, arr);
-  return arr.length >= LOGIN_LIMIT || globalFails.length >= 60;
+  return arr.length >= LOGIN_LIMIT || (arr.length > 0 && globalFails.length >= 60);   // many guessers slow each other down, never a newcomer such as the owner
 }
 const noteFail = (ip) => { fails.get(ip)?.push(Date.now()); globalFails.push(Date.now()); if (fails.size > 5000) fails.clear(); };
 
@@ -2453,7 +2483,7 @@ const lockedPage = `<!doctype html><meta charset="utf-8"><meta name="viewport" c
 
 async function handleAuth(req, res, url) {
   const p = url.pathname;
-  const crossSite = () => { const o = req.headers.origin; return o && new URL(o).host !== req.headers.host; };
+  const crossSite = () => crossOrigin(req);
   const html = (code, body) => { res.writeHead(code, { 'Content-Type': 'text/html; charset=utf-8', 'X-Frame-Options': 'DENY', 'Cache-Control': 'no-store' }); res.end(body); return true; };
   const redirect = (loc) => { res.writeHead(302, { Location: loc, 'Cache-Control': 'no-store' }); res.end(); return true; };
 
@@ -2506,8 +2536,9 @@ async function handleAuth(req, res, url) {
   if (p === '/api/login' && req.method === 'POST') {
     if (crossSite()) { send(res, 403, { error: 'Cross-origin request blocked' }); return true; }
     const ip = clientIp(req);
+    const body = safeJson(await readBody(req, 40000), {});
+    // checked after the body has arrived, with nothing to wait for before the attempt is counted: parallel requests cannot slip past
     if (loginBlocked(ip)) { send(res, 429, { error: 'Too many attempts. Try again in 15 minutes.' }); return true; }
-    const body = safeJson(await readBody(req), {});
     if (!adminHash()) { if (googleOn()) send(res, 400, { error: 'Password sign-in is not turned on. Use “Continue with Google”.' }); else send(res, 200, { ok: true }); return true; }
     if (checkPw(body.password || '', adminHash()) && tfa.status().on) {                        // right password, but a code from the phone is needed too
       const ticket = crypto.randomBytes(18).toString('hex');
@@ -2522,8 +2553,8 @@ async function handleAuth(req, res, url) {
   if (p === '/api/login/2fa' && req.method === 'POST') {
     if (crossSite()) { send(res, 403, { error: 'Cross-origin request blocked' }); return true; }
     const ip = clientIp(req);
+    const body = safeJson(await readBody(req, 40000), {}), t = pending2fa.get(String(body.ticket || ''));
     if (loginBlocked(ip)) { send(res, 429, { error: 'Too many attempts. Try again in 15 minutes.' }); return true; }
-    const body = safeJson(await readBody(req), {}), t = pending2fa.get(String(body.ticket || ''));
     if (!t || t.exp < Date.now()) { send(res, 401, { error: 'That sign-in took too long. Enter your password again.', restart: true }); return true; }
     if (++t.tries > 5) { pending2fa.delete(body.ticket); noteFail(ip); send(res, 401, { error: 'Too many wrong codes. Enter your password again.', restart: true }); return true; }
     const how = tfa.verify(body.code);
@@ -2580,6 +2611,7 @@ async function handleAuth(req, res, url) {
     const list = String(body.allowed || '').split(/[\s,;]+/).map((x) => x.trim().toLowerCase()).filter((x) => /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/.test(x) || /^\*?@[^\s@]+\.[a-z]{2,}$/.test(x));
     if (!list.length) return bad('Add at least one allowed Google email address (or a whole domain like @yourcompany.com). Otherwise nobody could sign in.');
     setSetting('google_client_id', id); setSetting('google_client_secret', secret); setSetting('google_allowed', [...new Set(list)].join('\n'));
+    recheckSessions();
     send(res, 200, { ok: true }); return true;
   }
   if (p === '/api/security/google/users' && req.method === 'POST') {
@@ -2647,6 +2679,7 @@ async function handleAuth(req, res, url) {
       const me = sessionOf(req)?.email;
       if (me && emailInList(me, list)) return bad('You cannot make yourself an operator: you would lose access to this page.');
       setSetting('google_operators', [...new Set(list)].join('\n'));
+      recheckSessions();
     }
     if (b.access !== undefined) {
       const live = listWorkspaces().filter((w) => !w.archived).map((w) => w.id), shared = cleanAccess(b.access, live, googleOperators());
@@ -2801,11 +2834,11 @@ async function handleSurvey(req, res, url) {
   if (!m) return false;
   const [, tok, sid, tail] = m;
   const brand = brandKit(), s = getSurvey(sid), plain = { name: 'Survey', theme: cleanSurveyTheme({}) };
-  const page = (html, code = 200) => { res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Referrer-Policy', 'no-referrer'); send(res, code, html, 'text/html'); return true; };
+  const page = (html, code = 200) => { res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Referrer-Policy', 'same-origin'); send(res, code, html, 'text/html'); return true; };   // "no-referrer" would make the browser hide where the answer form came from
   const notice = (sv, title, text, code = 200) => page(SP.noticePage({ s: sv || plain, brand, title, text }), code);
   if (req.method !== 'GET' && req.method !== 'POST') return notice(s, 'Not allowed', 'That is not allowed here.', 405);
   const origin = req.headers.origin;
-  if (req.method === 'POST' && origin && new URL(origin).host !== req.headers.host) return notice(s, 'Blocked', 'That request was blocked.', 403);
+  if (req.method === 'POST' && crossOrigin(req)) return notice(s, 'Blocked', 'That request was blocked.', 403);
   const anon = /anon$/.test(tok), msg = anon ? null : get('SELECT * FROM messages WHERE token=?', tok);
   if (!s || (!anon && !msg)) return notice(s, 'Link not recognised', 'This survey link is not valid any more.', 404);
   if (s.status !== 'open') return notice(s, s.status === 'closed' ? 'This survey is closed' : 'This survey is not open yet', 'Thank you for your interest.');
@@ -2900,7 +2933,13 @@ async function handleTracking(req, res, url) {
     const msg = get('SELECT * FROM messages WHERE token=?', m[1]);
     const L = pageLang(req.headers['accept-language']), w = (k) => esc(tr(L, k));
     const page = (title, body, code = 200) => { send(res, code, pageShell(title, body, L), 'text/html'); return true; };
-    if (!msg) return page(tr(L, 'notfound'), `<h2>${w('link.unknown')}</h2>`, 404);
+    if (!msg || !get('SELECT 1 x FROM contacts WHERE id=?', msg.contact_id)) {
+      const gone = get('SELECT email FROM gone_tokens WHERE token=?', m[1]);
+      if (!gone) return page(tr(L, 'notfound'), `<h2>${w('link.unknown')}</h2>`, 404);
+      if (req.method !== 'POST') return page(tr(L, 'unsub.title'), `<form method="post" action="/u/${m[1]}"><button style="font-size:16px;padding:10px 22px">${w('unsub.title')}</button></form>`);
+      unsubscribeEmail(gone.email, 'unsubscribe');
+      return page(tr(L, 'unsub.title'), `<h2>${w('unsub.done')}</h2><p>${w('unsub.done2')}</p>`);
+    }
     const me = `/u/${m[1]}`, who = get('SELECT * FROM contacts WHERE id=?', msg.contact_id), ps = privacySettings();
     const gone = `<h2>${w('unsub.done')}</h2><p>${w('unsub.done2')}</p>`;
     // a copy of what is held about them
@@ -2914,7 +2953,7 @@ async function handleTracking(req, res, url) {
     if (m[2] === 'erase') {
       if (!who || !ps.pref_erase) return page(tr(L, 'na.title'), `<h2>${w('na.head')}</h2><p>${w('na.erase')}</p>`, 404);
       if (req.method === 'POST') {
-        const f = new URLSearchParams(await readBody(req).catch(() => ''));
+        const f = new URLSearchParams(await readBody(req, 40000).catch(() => ''));
         if (f.get('confirm') !== 'yes') { res.writeHead(303, { Location: me }); res.end(); return true; }
         eraseContact(who.id, { keepBlock: true });
         recordActivity({ who: 'A contact', role: '', ws: currentWs(), action: 'A contact deleted their own data' });
@@ -2923,7 +2962,7 @@ async function handleTracking(req, res, url) {
       return page(tr(L, 'erase.title'), `<h2>${w('erase.ask')}</h2><p>${w('erase.explain')}</p><form method="post" action="${me}/erase"><input type="hidden" name="confirm" value="yes"><button style="font-size:16px;padding:10px 22px;border:0;border-radius:6px;background:#b91c1c;color:#fff;cursor:pointer">${w('erase.yes')}</button></form><p><a href="${me}">${w('erase.no')}</a></p>`);
     }
     if (req.method === 'POST') {
-      const f = new URLSearchParams(await readBody(req).catch(() => '')), act = f.get('action');
+      const f = new URLSearchParams(await readBody(req, 40000).catch(() => '')), act = f.get('action');
       if (act === 'save' && who) {                                              // they chose which lists to keep
         const r = savePreferences(who.id, f.getAll('keep'));
         if (r.everything) { unsubscribe(msg); return page(tr(L, 'unsub.title'), gone); }
@@ -2976,7 +3015,8 @@ function pickWorkspace(req, url) {
 onEvent(deliverEvent); // outgoing webhooks listen to everything that happens
 
 const server = http.createServer((req, res) => {
-  const url = new URL(req.url, 'http://x');
+  let url;
+  try { url = new URL(req.url, 'http://x'); } catch { res.writeHead(400); res.end('Bad request'); return; }
   res.setHeader('X-Content-Type-Options', 'nosniff');
   if (isHttps(req)) res.setHeader('Strict-Transport-Security', 'max-age=15552000');
   if (maintenance.on && url.pathname !== '/healthz') {
@@ -3009,7 +3049,7 @@ async function handle(req, res, url) {
     if (url.pathname.startsWith('/api/')) {
       // Block cross-site requests from other web pages in the user's browser.
       const origin = req.headers.origin;
-      if (origin && new URL(origin).host !== req.headers.host) return send(res, 403, { error: 'Cross-origin request blocked' });
+      if (crossOrigin(req)) return send(res, 403, { error: 'Cross-origin request blocked' });
       if (roleOf(req) === 'operator' && operatorDenied(req.method, url.pathname)) return send(res, 403, { error: ADMIN_ONLY_MESSAGE, role: 'operator' });
       if (url.pathname === '/api/backup/restore' && req.method === 'POST') { const restored = await restoreArchive(await readBinary(req, 250e6)); audit(req, 'Restored a backup'); return send(res, 200, restored); }
       const hit = describeAction(req.method, url.pathname);

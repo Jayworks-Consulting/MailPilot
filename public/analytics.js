@@ -188,7 +188,7 @@ export function initAnalytics(h) {
     function locDraw() {
       const box = $('#an-loc'); if (!box) return; const L = D.locations, d = L[S.loc], noun = S.loc === 'open' ? 'opens' : 'clicks';
       if (!L.installed) { box.innerHTML = `<div class="empty"><p>See which countries and cities your readers are in.</p><a class="btn primary" href="#/settings">Turn on locations in Settings</a><p class="hint">It uses a free database that stays on this computer. No IP addresses are saved.</p></div>`; return; }
-      if (!L.enabled) { box.innerHTML = '<p class="hint" style="padding:16px 0">Locations are switched off. Turn them on under Settings → Locations.</p>'; return; }
+      if (!L.enabled) { box.innerHTML = '<p class="hint" style="padding:16px 0">Locations are switched off. Turn them on under Settings → Data & privacy → Locations.</p>'; return; }
       if (d.located < 5) { box.innerHTML = `<p class="hint" style="padding:16px 0">Not enough ${noun} placed yet (${d.located} so far). Places are recorded from now on, every time someone opens or clicks.</p>`; return; }
       const hidden = Math.max(0, d.total - d.located), max = d.countries[0].n;
       box.innerHTML = `<div class="two an-two"><div><h4 class="mh" style="margin-top:6px">Countries</h4>${d.countries.slice(0, 10).map((c) => `<div class="an-row"><span style="width:150px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${flag(c.code)} ${esc(cname(c.code))}</span><div class="an-bar"><i style="width:${(c.n / max) * 100}%"></i></div><b>${pc(c.n / d.located)}</b><span class="hint" style="min-width:28px;text-align:right">${n0(c.n)}</span></div>`).join('')}</div>

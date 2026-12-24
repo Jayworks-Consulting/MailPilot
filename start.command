@@ -15,9 +15,9 @@ if ! command -v node >/dev/null 2>&1; then
   exit 1
 fi
 
-if ! node -e "process.exit(Number(process.versions.node.split('.')[0]) >= 22 ? 0 : 1)"; then
+if ! node -e "const [a, b] = process.versions.node.split('.').map(Number); process.exit(a > 22 || (a === 22 && b >= 13) ? 0 : 1)"; then
   echo
-  echo "Your Node.js is too old ($(node -v)). MailPilot needs version 22 or newer."
+  echo "Your Node.js is too old ($(node -v)). MailPilot needs version 22.13 or newer."
   echo "Opening the download page. Install the LTS version, then double-click this file again."
   open "https://nodejs.org/en/download"
   read -r -p "Press Enter to close this window."

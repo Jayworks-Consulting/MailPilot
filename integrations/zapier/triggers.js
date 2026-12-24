@@ -14,7 +14,7 @@ const make = (key, event, noun, description, label) => ({
 });
 
 module.exports = [
-  make('new_subscriber', 'subscribed', 'Subscriber', 'Triggers when someone joins, through a signup form, an import or the API.', 'New Subscriber'),
+  make('new_subscriber', 'subscribed', 'Subscriber', 'Triggers when someone joins through a signup form or the API, or is added by hand. For imports, use Joined a List.', 'New Subscriber'),
   make('unsubscribed', 'unsub', 'Unsubscribe', 'Triggers when someone unsubscribes.', 'Subscriber Unsubscribed'),
   make('tag_added', 'tag_added', 'Tag', 'Triggers when a person gets a tag.', 'Tag Added to Subscriber'),
   make('joined_list', 'list_join', 'List Join', 'Triggers when a person is added to a list.', 'Subscriber Joined a List'),

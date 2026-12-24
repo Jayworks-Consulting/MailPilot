@@ -590,6 +590,8 @@ views.campaign = async (a, b) => {
   const id = a === 'edit' ? b : null;
   const df = id ? null : await api('/defaults').catch(() => ({}));
   let c = id ? await api('/campaigns/' + id) : { name: '', account_id: (df.account_id && cache.accounts.some((x) => x.id === df.account_id) ? df.account_id : cache.accounts[0]?.id) || '', subject: '', subject_b: '', preheader: '', mode: 'html', html: '', text: '', audience: { lists: [] }, track_opens: df.track_opens ?? 1, track_clicks: df.track_clicks ?? 1, utm_on: df.utm_on ? 1 : 0, utm_source: df.utm_source || '', utm_medium: df.utm_medium || '', reply_mode: df.reply_mode || '', reply_to: df.reply_to || '' };
+  // a campaign that has been sent, or is sending, has nothing to edit: show its report
+  if (id && !['draft', 'scheduled'].includes(c.status)) { history.replaceState(null, '', '#/campaign/' + id); return views.campaign(id); }
   c.audience ||= { lists: [] }; c.audience.lists ||= [];
   // the chosen account's extra From addresses (Settings → the account → More From addresses)
   const extraFroms = () => String(cache.accounts.find((a) => a.id == c.account_id)?.from_extra || '').split('\n').map((l) => l.trim()).filter(Boolean)
@@ -725,7 +727,7 @@ views.campaign = async (a, b) => {
           ${st === 'stale' ? '<p class="hint">Send it for approval again, or put your change back to restore the approval.</p>' : ''}
           ${st === 'approved' ? '<p class="hint">If you edit the email, the subject, the audience or the sender after this, the approval is withdrawn and they will need to approve again.</p>' : ''}
           <div class="field"><label>Private review link <span class="hint">(send this to ${who})</span></label><div class="row"><input id="ap-url" readonly value="${esc(info.link)}" style="flex:1;min-width:220px"><button class="primary" id="ap-copy">Copy</button><a class="btn" href="${esc(info.link)}" target="_blank" rel="noopener">Open as client</a><a class="btn" href="${esc(mail)}">✉ Email it</a></div></div>
-          ${local ? '<p class="hint" style="color:var(--warn)">⚠ This link only works on this computer for now. Once MailPilot is online at a public address (Settings → Public web address), your client can open it.</p>' : ''}
+          ${local ? '<p class="hint" style="color:var(--warn)">⚠ This link only works on this computer for now. Once MailPilot is online at a public address (Settings → General → Compliance & tracking → Public web address), your client can open it.</p>' : ''}
           <div class="row">${['changes', 'stale'].includes(st) ? '<button class="primary" id="ap-req">Send for approval again</button>' : ''}${st !== 'approved' ? '<button id="ap-manual">Mark as approved (outside MailPilot)</button>' : ''}<button id="ap-renew">New link</button><button class="danger" id="ap-off">Stop requiring approval</button></div>
           ${info.rounds.length > 1 ? `<details style="margin-top:12px"><summary class="hint">History (${info.rounds.length} rounds)</summary><ul class="ap-hist">${info.rounds.map((r) => `<li><b>Round ${r.round}</b> · ${r.status === 'approved' ? '✅ approved' : r.status === 'changes' ? '✎ changes requested' : '⏳ waiting'}${r.decided_at ? ` by ${esc(r.reviewer)} · ${dt(r.decided_at)}` : ` · sent ${dt(r.requested_at)}`}${r.comment ? `<div class="hint">${esc(r.comment)}</div>` : ''}</li>`).join('')}</ul></details>` : ''}`;
       }

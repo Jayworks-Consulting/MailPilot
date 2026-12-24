@@ -50,7 +50,7 @@ By default operators can open every client. To limit them, go to **Settings → 
 ## Part 2: For the person running MailPilot
 
 ### Your first 30 minutes
-1. **Sign in** with the password you were given. The first client starts with a placeholder name; open **Clients**, use **⋯ → Rename…** (or the *Client name* box on its profile) and give it the real client's name. Any client can be renamed at any time.
+1. **Sign in** with the password you were given. Check the client's name at the top left. Only the admin can add or rename clients, so ask them if it is wrong.
 2. Open **Clients** and press **🧪 Practice client** (the admin may need to do this once). It creates a made-up bakery with 12 pretend customers and a draft newsletter. Its only sending account is the **Test outbox**, so **nothing you do there reaches a real person**.
 3. Open the practice client's **Campaigns**, open *Practice: weekly newsletter*, change the words, press **Send**. Then open the **Inbox → Test outbox (practice)** to see exactly what would have gone out.
 4. Look at the campaign's **Reports** after sending to see how opens and clicks are shown.
@@ -61,7 +61,7 @@ Work through this list for every client. Do not skip the first three, because th
 1. **Sending account.** The admin adds it (SendGrid, Mailgun or Amazon SES online; the client's own mailbox on a computer).
 2. **Sending domain is verified.** Open **Deliverability**; it shows if SPF, DKIM and DMARC are set up for the sender address. If not, ask the admin or the client's IT person to add the records it lists.
 3. **Permission.** Only email people who agreed to hear from this business. Import only lists the client can show consent for. Never buy lists.
-4. **Unsubscribe and address.** Every email must have a working unsubscribe link and the business's real postal address. MailPilot adds the unsubscribe link; check the footer (**Settings → Footer details**).
+4. **Unsubscribe and address.** Every email must have a working unsubscribe link and the business's real postal address. MailPilot adds the unsubscribe link; check the footer (**Settings → General → Email header & footer**).
 5. **Start small.** Send a test to yourself and two colleagues, check it on a phone, then send to a small group before the full list. New domains should build up volume over a few weeks (the account's *Warm-up* setting does this).
 6. **Watch the numbers.** After each send, check bounces and unsubscribes. A bounce rate above about 2% means the list needs cleaning (**Deliverability → Verify contacts**).
 
@@ -69,7 +69,7 @@ Work through this list for every client. Do not skip the first three, because th
 - **Write the client's name on everything.** The coloured client name at the top left shows who you are working for. Check it before you press Send.
 - **Send a test first**, every time. It costs nothing.
 - **Do not reuse one client's list for another.**
-- **Small windows and phones:** the menu becomes a **☰ Menu** button at the top left. Press it to see every page (Clients, Contacts, Settings...), press it again to close. The **Working for** box under it is always visible: open it to switch client, or to **✏️ Rename** the client you are working in.
+- **Small windows and phones:** the menu becomes a **☰ Menu** button at the top left. Press it to see every page (Clients, Contacts, Settings...), press it again to close. The **Working for** box under it is always visible: open it to switch client.
 - **Subject coach:** on the *Write* step, open **Tips and ideas** under the subject line. It scores the subject, shows how it looks on a phone, warns about easy mistakes (for example a name that would show blank), and offers ideas for the kind of email you are writing. On the *Review and send* step, **Before you send** tells you when many people were emailed very recently or have been ignoring your emails. It is advice only: you decide.
 - **Share links and QR codes:** open a signup form and use the **Share and QR** tab. Make one link and QR code for each place (Instagram, a flyer, an event...) so you can see which place brings the most signups. Print the sign, and scan it with your own phone before you print a lot of copies. The link only works for other people once MailPilot has a real public web address.
 - **Surveys:** **Surveys → New survey** gives you a ready-made CSAT ("how satisfied were you?"), NPS ("would you recommend us?"), customer feedback form or event feedback. Check the wording, add or remove questions, and choose the look (it uses the client's brand colour and logo, and the preview shows exactly what people will see). Press **Open survey**, then on the **Send it** tab copy the tag (for example `{{survey_3}}`) into a campaign, or press **Start a campaign with this survey**. Each reader gets one-click answer buttons. Results, comments and a spreadsheet download are on the **Results** tab. Send a survey only to people who agreed to hear from the business, and do not survey the same people too often.
