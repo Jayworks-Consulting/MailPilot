@@ -145,6 +145,7 @@ function createEditor(host, st, opts = {}) {
     <div class="field" id="ed-prewrap"><label>Preview text (preheader) <span class="hint">(grey text after the subject in inboxes)</span></label><input id="ed-pre" placeholder="Optional"></div>
   </div>
   <div id="sc" class="sc-box"></div>
+  <div class="row" style="margin:0 0 10px"><button type="button" class="small ghost" id="ed-ai">✨ Write with AI</button></div>
   ${opts.ab ? `<details class="ab-box" ${st.subject_b ? 'open' : ''}><summary class="hint">＋ Test two subject lines (A/B)</summary><div class="field" style="margin-top:8px"><label>Subject B <span class="hint">(half your audience gets this one, and the report shows which wins)</span></label><input id="ed-subb" placeholder="Leave empty for no A/B test"></div></details>` : ''}`}
   ${opts.frame ? '<div class="ed-frame" id="ed-frame"></div>' : ''}
   <div id="ed-choose" class="ed-choose" style="display:none"><h2 style="margin-top:0">How would you like to write this email?</h2><div class="choose-grid">
@@ -308,7 +309,39 @@ function createEditor(host, st, opts = {}) {
       });
       box.addEventListener('change', (e) => { if (e.target.dataset.sc === 'goal') { goal = e.target.value; ask(); } });
       ask();
+      $('#ed-ai', host).onclick = guard(() => aiHelp((text) => use(text, false)));
     }
+  }
+
+  // ----- writing help from the AI service set up in Settings: suggestions only, nothing changes until "Use"
+  async function aiHelp(useSubject) {
+    const A = await api('/ai');
+    if (!A.ready) return toast('Add an AI key first: Settings → Integrations → AI writing help.', true);
+    const m = modal(`<h2>Write with AI</h2><p class="hint">Using ${esc(A.label)} (${esc(A.model)}). Your words are sent to them, never your contacts. Check every fact before sending.</p>
+      <div class="field"><label>What would you like?</label><select id="ai-t" data-nodraft><option value="subjects">Subject line ideas</option><option value="draft">Write the email for me</option><option value="improve">Improve my email</option></select></div>
+      <div class="field"><label>Tell it what you need <span class="hint">(what the email is about, who it is for, the facts to include)</span></label><textarea id="ai-q" data-nodraft rows="4" maxlength="4000"></textarea></div>
+      <div class="row"><button class="primary" id="ai-go">Write</button><button id="ai-close">Close</button></div><div id="ai-out" style="margin-top:12px" aria-live="polite"></div>`);
+    $('#ai-close', m.el).onclick = () => m.close();
+    $('#ai-go', m.el).onclick = async () => {
+      const go = $('#ai-go', m.el), out = $('#ai-out', m.el);
+      go.disabled = true; out.innerHTML = '<p class="hint">Writing…</p>';
+      try {
+        const r = await api('/ai/write', 'POST', { task: $('#ai-t', m.el).value, brief: $('#ai-q', m.el).value, subject: st.subject, mode: st.mode, html: stripMarker(st.html), text: isWriter() ? wSource() : st.text });
+        if (r.subjects) {
+          out.innerHTML = `<ul class="sc-ideas">${r.subjects.map((s, i) => `<li><span>${esc(s)}</span><button type="button" class="small" data-i="${i}">Use</button></li>`).join('')}</ul>`;
+          out.onclick = (e) => { const b = e.target.closest('[data-i]'); if (b) { useSubject(r.subjects[+b.dataset.i]); m.close(); toast('Subject added'); } };
+        } else {
+          out.onclick = null;
+          out.innerHTML = `<textarea id="ai-r" data-nodraft rows="12" style="width:100%">${esc(r.text)}</textarea><div class="row" style="margin-top:8px"><button type="button" class="primary" id="ai-use">Put this in my email</button></div>`;
+          $('#ai-use', out).onclick = () => {
+            const designed = !isWriter() && stripMarker(st.html || '').trim();
+            if ((designed || (isWriter() && wSource().trim())) && !confirm(designed ? 'This replaces your designed email with plain text. Carry on?' : 'This replaces what you have written. Carry on?')) return;
+            Object.assign(st, compose($('#ai-r', out).value, wRich())); chosen = true; sync(); changed(); m.close();
+          };
+        }
+      } catch (e) { out.innerHTML = `<p class="hint">${esc(e.message)}</p>`; }
+      finally { go.disabled = false; }
+    };
   }
 
   const renderPreview = guard(async () => {

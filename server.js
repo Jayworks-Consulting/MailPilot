@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
 import { keyInfo, exportKey } from './lib/secrets.js';
+import { aiSettings, saveAiConfig, listModels, writeHelp } from './lib/ai.js';
 import { inRoot, sealSecret, sealStoredSecrets, sealBackupFiles, db, all, get, run, tx, now, getSetting, setSetting, suppress, unsuppress, outboxDir, closeAllDbs, maintenance, DATA_DIR, activeWorkspaces, currentWs, inWorkspace, workspaceExists, listWorkspaces, createWorkspace, updateWorkspace, updateWorkspaceMeta, deleteWorkspace, workspaceDb, breathe } from './lib/db.js';
 import { checkDomain, verifyMany } from './lib/deliverability.js';
 import { scanAll, applyBounce } from './lib/bounces.js';
@@ -386,6 +387,12 @@ route('POST', '/api/coach/subject', ({ body }) => {
   return { ...r, ...goal };
 });
 route('GET', '/api/coach/history', () => clientInsights());
+
+// writing help from whichever AI service the owner set up (lib/ai.js)
+route('GET', '/api/ai', () => aiSettings());
+route('PUT', '/api/ai', ({ body }) => { saveAiConfig(body); return aiSettings(); });
+route('POST', '/api/ai/models', ({ body }) => listModels(body.provider));
+route('POST', '/api/ai/write', ({ body }) => writeHelp({ ...body, text: body.mode === 'html' ? htmlToText(String(body.html || '')) : String(body.text || '') }));
 route('GET', '/api/campaigns/:id/coach', ({ params }) => {
   const c = need(get('SELECT * FROM campaigns WHERE id=?', params.id), 'Not found');
   return { tips: sendCoach(resolveAudience(c.audience), { hasAb: !!c.subject_b }) };

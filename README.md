@@ -492,6 +492,14 @@ In the segment editor (Contacts → Segments) every rule has a **NOT** box that 
 ## Using MailPilot from Claude and other AI assistants (MCP)
 The folder `mcp/` holds a small **MCP server** (`mailpilot-mcp.mjs`, nothing to install) that lets an assistant such as Claude Desktop work with one client. Settings → Connect other tools → **Use with Claude and other AI assistants** shows the exact text to paste into the assistant's MCP settings; replace `YOUR_KEY` with an API key from the same page. The assistant can look up a contact, add or tag one, unsubscribe one, list recent campaigns and their results, list saved segments, **count how many people a set of rules reaches** (including groups and NOT), and send **one** transactional email. It uses the same API key as any other tool, so it sees only that client, cannot read passwords or settings, and has **no tool that sends a campaign to a list**: that stays a decision a person makes in MailPilot. Your assistant normally asks you to approve each action. The same read-only data is available to any tool through `GET /api/v1/campaigns`, `GET /api/v1/segments` and `POST /api/v1/segments/count`.
 
+## AI writing help (optional)
+
+In **Settings → Integrations → AI writing help** choose Claude, DeepSeek, OpenAI, Google Gemini, OpenRouter, Groq, Mistral, xAI, Together or your own https service, paste your API key and pick a model (**List models** shows what your key can use). In the email editor, **✨ Write with AI** then suggests subject lines, drafts an email or tidies yours.
+
+- Only the words you are writing and your instructions are sent. Contacts and results never are.
+- Nothing changes in your email until you choose to use a suggestion. Check the facts: AI can be wrong.
+- The provider bills your account. The key is stored encrypted, is shared by all clients and only the admin can change it.
+
 ## Soft bounces
 A **soft bounce** is a temporary refusal: a full inbox, a busy server, greylisting. MailPilot now counts them instead of ignoring them. One means nothing and the person stays subscribed; **three soft bounces within 30 days, with no open or click in between**, are treated as a bounce: the address is marked bounced, put on the do-not-email list (reason *soft bounce*) and its automations stop. Change the number (or choose *never stop, only count*) and the period under **Deliverability → Safety settings → Soft bounces**, where you also see who is having trouble and how many more it takes. Soft bounces come from the receiving server's "try again later" answers when sending, from bounce messages in your inbox, and from provider reports (Brevo `soft_bounce`, Amazon SES transient bounces, SendGrid `blocked`). The same email reported twice counts once.
 

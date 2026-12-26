@@ -5,11 +5,11 @@
 export function initSettings(h) {
   const { $, $$, esc, toast, guard, api, main, store, cache, dt, route, go, applyTheme, getTheme } = h;
 
-  const CATS = [['general', '🏷', 'General', 'Your details, alerts and look'], ['sending', '📮', 'Sending', 'Accounts and defaults for new campaigns'], ['security', '🔒', 'Security & access', 'Passwords and sign-in'], ['connect', '🔌', 'Integrations', 'API keys, webhooks and bounce reports'],
+  const CATS = [['general', '🏷', 'General', 'Your details, alerts and look'], ['sending', '📮', 'Sending', 'Accounts and defaults for new campaigns'], ['security', '🔒', 'Security & access', 'Passwords and sign-in'], ['connect', '🔌', 'Integrations', 'AI, API keys, webhooks and bounce reports'],
     ['data', '🌍', 'Data & privacy', 'Locations, tracking and your data'], ['hosting', '☁️', 'Hosting & backup', 'Going online and backups'], ['help', '❓', 'Help & about', 'Shortcuts, tour and diagnostics']];
   // which group each card belongs to, and the order inside the page
   const PLACE = [['Language of public pages', 'general'], ['Look of public pages', 'general'], ['Compliance & tracking', 'general'], ['Email header & footer', 'general'], ['Notifications', 'general'], ['Appearance', 'general'], ['Sending accounts', 'sending'], ['Campaign defaults', 'sending'], ['Web version and public archive', 'sending'], ['Copy to the client (Bcc)', 'sending'], ['Bounce & complaint webhooks', 'sending'],
-    ['Security', 'security'], ['Sign in with Google', 'security'], ['Two-step sign-in', 'security'], ['Operators (limited access)', 'security'], ['Activity log', 'security'], ['Connect other tools', 'connect'], ['Privacy & tracking', 'data'], ['Signup protection and privacy', 'data'], ['Locations', 'data'], ['Go online (hosting)', 'hosting'], ['Run in the background (Windows)', 'hosting'],
+    ['Security', 'security'], ['Sign in with Google', 'security'], ['Two-step sign-in', 'security'], ['Operators (limited access)', 'security'], ['Activity log', 'security'], ['AI writing help', 'connect'], ['Connect other tools', 'connect'], ['Privacy & tracking', 'data'], ['Signup protection and privacy', 'data'], ['Locations', 'data'], ['Go online (hosting)', 'hosting'], ['Run in the background (Windows)', 'hosting'],
     ['Help & shortcuts', 'help'], ['About & diagnostics', 'help']];
   const catOf = (title) => PLACE.find((p) => p[0] === title)?.[1] || 'general';
   const rank = (title) => { const i = PLACE.findIndex((p) => p[0] === title); return i < 0 ? 999 : i; };
@@ -71,6 +71,42 @@ export function initSettings(h) {
     $('#bc-save', el).onclick = guard(async () => { await api('/bcc', 'PUT', { enabled: $('#bc-on', el).checked, emails: $('#bc-to', el).value, scope: $('#bc-sc', el).value, sample: +$('#bc-n', el).value, campaigns: $('#bc-c', el).checked, automations: $('#bc-a', el).checked }); toast('Saved'); });
     return el;
   }
+  // ---------------------------------------------------------------- the AI service that helps with writing (admin only)
+  async function aiCard() {
+    if ((await api('/security')).role === 'operator') return document.createElement('template'); // nothing to show
+    let A = await api('/ai');
+    const el = card('AI writing help', `<p class="hint" style="margin-top:-6px">Use a key from Claude, DeepSeek, OpenAI or another AI service to suggest subject lines and draft or tidy emails. Only the words you are writing are sent, never your contacts. The provider charges your account for each use. This setting is shared by all clients.</p>
+      <div class="field"><label>Provider</label><select id="ai-p" data-nodraft>${A.providers.map((p) => `<option value="${p.provider}">${esc(p.label)}</option>`).join('')}</select></div>
+      <div class="field" id="ai-bw"><label>API address <span class="hint">(from the service’s documentation; it must accept the OpenAI chat format)</span></label><input id="ai-b" data-nodraft placeholder="https://api.example.com/v1"></div>
+      <div class="field"><label>API key <span class="hint" id="ai-kh"></span></label><input id="ai-k" type="password" data-nodraft autocomplete="new-password"></div>
+      <div class="field"><label>Model</label><div class="row" style="gap:6px;flex-wrap:nowrap"><input id="ai-m" data-nodraft list="ai-ml" style="flex:1;min-width:0" placeholder="The model’s name, as the provider writes it"><button type="button" id="ai-l">List models</button></div><datalist id="ai-ml"></datalist></div>
+      <div class="row"><button class="primary" id="ai-s">Save and use this</button><button id="ai-x">Remove this key</button><span class="hint" id="ai-st" role="status"></span></div>`);
+    const sel = $('#ai-p', el), cur = () => A.providers.find((p) => p.provider === sel.value);
+    const show = () => {
+      const p = cur();
+      $('#ai-bw', el).hidden = p.provider !== 'custom'; $('#ai-b', el).value = p.provider === 'custom' ? p.baseUrl : '';
+      $('#ai-k', el).value = ''; $('#ai-k', el).placeholder = p.hasKey ? '•••••••• saved' : 'Paste the key';
+      $('#ai-kh', el).textContent = p.keys ? `(from ${p.keys})` : '';
+      $('#ai-m', el).value = p.model; $('#ai-ml', el).innerHTML = '';
+      $('#ai-x', el).hidden = !p.hasKey;
+      const on = A.providers.find((x) => x.provider === A.provider);
+      $('#ai-st', el).textContent = on.ready ? `In use now: ${on.label} (${on.model})` : 'Not set up yet.';
+    };
+    const body = (extra) => ({ provider: sel.value, baseUrl: $('#ai-b', el).value, key: $('#ai-k', el).value, model: $('#ai-m', el).value, ...extra });
+    const save = async (extra) => { A = await api('/ai', 'PUT', body(extra)); show(); };
+    sel.value = A.provider; sel.onchange = show; show();
+    $('#ai-s', el).onclick = guard(async () => { await save(); toast(cur().ready ? 'Saved' : 'Saved. Add a key and a model to start using it.'); });
+    $('#ai-x', el).onclick = guard(async () => { await save({ removeKey: true, key: '' }); toast('Key removed'); });
+    $('#ai-l', el).onclick = guard(async () => {
+      await save();
+      const r = await api('/ai/models', 'POST', { provider: sel.value });
+      $('#ai-ml', el).innerHTML = r.models.map((m) => `<option value="${esc(m)}"></option>`).join('');
+      $('#ai-st', el).textContent = r.models.length ? `${r.models.length} models found. Click in the Model box to choose one.` : 'No models listed. Type the name yourself.';
+      const m = $('#ai-m', el); m.value = ''; m.focus();
+    });
+    return el;
+  }
+
   async function footerCard() {
     const R = await api('/email-frame'), el = card('Email header & footer', '');
     const H = R.frame.header, F = R.frame.footer, U = R.footer, brand = R.brand;
@@ -227,7 +263,7 @@ export function initSettings(h) {
     root.addEventListener('click', (e) => { const g = e.target.closest('[data-goset]'); if (g) { e.preventDefault(); cur = g.dataset.goset; q = ''; $('#st-q', root).value = ''; paintNav(); apply(); window.scrollTo(0, 0); } });
     // the cards that are new
     const add = async (fn) => { try { place(await fn()); } catch { /* one card failing must not hide the rest */ } };
-    add(footerCard); add(notificationsCard); add(defaultsCard); add(bccCard); place(appearanceCard()); place(privacyCard()); place(helpCard()); add(aboutCard);
+    add(footerCard); add(aiCard); add(notificationsCard); add(defaultsCard); add(bccCard); place(appearanceCard()); place(privacyCard()); place(helpCard()); add(aboutCard);
     void route; void go; void dt;
   }
   return { mount };
