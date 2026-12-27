@@ -2,7 +2,9 @@ import { BLOCKS } from './starters.js';
 import { createBuilder, newDoc, parseDoc } from './builder.js';
 import { initContacts } from './contacts.js';
 import { initCampaigns } from './campaigns.js';
-import { createAsk } from './ui.js';
+import { createAsk, createMenu, skeleton, readText } from './ui.js';
+import { icon } from './icons.js';
+import { initTransactional } from './transactional.js';
 import { qrSvg } from './qr.js';
 import { initAutomations } from './automation.js';
 import { initAnalytics } from './analytics.js';
@@ -53,6 +55,20 @@ async function api(path, method = 'GET', body) {
   if (!r.ok) throw new Error(j.error || 'Something went wrong');
   return j;
 }
+// Many forms put a <label> next to its field without tying them together, which leaves the field unnamed for screen readers.
+// Tie them up as they appear (never by giving fields new ids: saved drafts are keyed by id).
+let labelSeq = 0;
+function nameFields() {
+  for (const label of document.querySelectorAll('label:not([for])')) {
+    if (label.control) continue;
+    const next = label.nextElementSibling;
+    const field = next?.matches('input, select, textarea') ? next : next?.querySelector('input:not([type=hidden]), select, textarea') || label.parentElement.querySelector(':scope > input:not([type=hidden]), :scope > select, :scope > textarea');
+    if (!field || field.labels.length || field.hasAttribute('aria-label') || field.hasAttribute('aria-labelledby')) continue;
+    if (field.id) label.htmlFor = field.id;
+    else { label.id ||= `lbl-${++labelSeq}`; field.setAttribute('aria-labelledby', label.id); }
+  }
+}
+new MutationObserver(nameFields).observe(document.body, { childList: true, subtree: true });
 // click a read-only box (embed code, link, key) to select all of it
 document.addEventListener('click', (e) => { const t = e.target; if (t && t.matches && t.matches('input[readonly], textarea[readonly]')) t.select(); });
 const replyBox = (sel, addr, id) => `<div class="reply-opts"><label><input type="radio" name="${id}" value="" ${!sel ? 'checked' : ''}> <b>Replies come to me</b> <span class="hint">(the sending account’s address)</span></label>
@@ -66,7 +82,14 @@ function toast(msg, err) {
   const d = document.createElement('div'); d.textContent = msg; if (err) d.className = 'err';
   $('#toast').append(d); setTimeout(() => d.remove(), err ? 6000 : 2800);
 }
-const guard = (fn) => async (...a) => { try { return await fn(...a); } catch (e) { toast(e.message, true); } };
+// A second click on a button whose action is still running is ignored, so a double-click cannot save, create or send twice.
+const inFlight = new WeakSet();
+const guard = (fn) => async (...a) => {
+  const t = a[0]?.type === 'click' ? a[0].target.closest?.('button') : null;
+  if (t && inFlight.has(t)) return;
+  if (t) inFlight.add(t);
+  try { return await fn(...a); } catch (e) { toast(e.message, true); } finally { if (t) inFlight.delete(t); }
+};
 
 function modal(html, { wide } = {}) {
   const root = $('#modal-root');
@@ -105,7 +128,7 @@ function modal(html, { wide } = {}) {
     if (d && d.sig === sig && Date.now() - d.t < 7 * 86400000) {
       apply(d.vals);
       const note = document.createElement('div'); note.className = 'draft-note';
-      note.innerHTML = '<span>↩ Your earlier, unsaved changes were put back.</span><button type="button" class="small ghost">Start fresh</button>';
+      note.innerHTML = '<span>Your earlier, unsaved changes were put back.</span><button type="button" class="small ghost">Start fresh</button>';
       box.prepend(note);
       $('button', note).onclick = () => { store.set(DK, null); apply(initial); note.remove(); };
     }
@@ -113,13 +136,15 @@ function modal(html, { wide } = {}) {
     box.addEventListener('input', keep); box.addEventListener('change', keep);
   }
 
-  const gone = () => { document.removeEventListener('keydown', onKey, true); back.remove(); try { opener?.focus?.(); } catch {} };
+  const handle = { el: box, close: null, onGone: null };
+  const gone = () => { document.removeEventListener('keydown', onKey, true); back.remove(); try { opener?.focus?.(); } catch {} handle.onGone?.(); };
   const dismiss = () => { saveDraft(); gone(); };               // closed by accident (click outside, Esc): keep what was typed
   const close = () => { if (title) store.set(DK, null); gone(); }; // closed by the app after saving, or by Cancel: forget it
   document.addEventListener('keydown', onKey, true);
   back.addEventListener('mousedown', (e) => { if (e.target === back) dismiss(); });
   setTimeout(() => { const t = $('input:not([type=hidden]):not([readonly]), textarea, select', box); (t || $('button', box))?.focus?.(); }, 30);
-  return { el: box, close };
+  handle.close = close;
+  return handle;
 }
 
 const ask = createAsk({ modal, esc, $ });
@@ -140,24 +165,24 @@ function createEditor(host, st, opts = {}) {
   let device = 'desktop', pane = 'email', contactId = '';
   let contacts = [];
   host.innerHTML = `
-  ${opts.noSubject ? '' : `<div class="two">
-    <div class="field"><label>Subject line <span class="hint" id="ed-count"></span></label><div class="row" style="gap:6px;flex-wrap:nowrap"><input id="ed-subject" style="flex:1;min-width:0" placeholder="e.g. Hi {{first_name|there}}, we have news"><select id="ed-submerge" style="width:auto" title="Put the person’s name in the subject" aria-label="Insert a merge tag in the subject"><option value="">＋ Name</option><option value="{{first_name|there}}">First name</option><option value="{{name}}">Full name</option></select></div></div>
+  ${opts.noSubject ? '' : `<section class="ed-head"><div class="two">
+    <div class="field"><label>Subject line <span class="hint" id="ed-count"></span></label><div class="row" style="gap:6px;flex-wrap:nowrap"><input id="ed-subject" style="flex:1;min-width:0" placeholder="e.g. Hi {{first_name|there}}, we have news"><select id="ed-submerge" style="width:auto" title="Put the person’s name in the subject" aria-label="Insert a merge tag in the subject"><option value="">+ Name</option><option value="{{first_name|there}}">First name</option><option value="{{name}}">Full name</option></select></div></div>
     <div class="field" id="ed-prewrap"><label>Preview text (preheader) <span class="hint">(grey text after the subject in inboxes)</span></label><input id="ed-pre" placeholder="Optional"></div>
   </div>
   <div id="sc" class="sc-box"></div>
-  <div class="row" style="margin:0 0 10px"><button type="button" class="small ghost" id="ed-ai">✨ Write with AI</button></div>
-  ${opts.ab ? `<details class="ab-box" ${st.subject_b ? 'open' : ''}><summary class="hint">＋ Test two subject lines (A/B)</summary><div class="field" style="margin-top:8px"><label>Subject B <span class="hint">(half your audience gets this one, and the report shows which wins)</span></label><input id="ed-subb" placeholder="Leave empty for no A/B test"></div></details>` : ''}`}
+  <div class="ed-extras"><button type="button" class="small" id="ed-ai">${icon('sparkle', 14)} Write with AI</button>
+  ${opts.ab ? `<details class="ab-box" ${st.subject_b ? 'open' : ''}><summary>Test two subject lines (A/B)</summary><div class="field"><label>Subject B <span class="hint">(half your audience gets this one, and the report shows which wins)</span></label><input id="ed-subb" placeholder="Leave empty for no A/B test"></div></details>` : ''}</div></section>`}
   ${opts.frame ? '<div class="ed-frame" id="ed-frame"></div>' : ''}
-  <div id="ed-choose" class="ed-choose" style="display:none"><h2 style="margin-top:0">How would you like to write this email?</h2><div class="choose-grid">
-    <button type="button" data-f="builder"><span>🧱</span><b>Design it</b><small>Drag and drop text, images and buttons. No code needed.</small></button>
-    <button type="button" data-f="code"><span>&lt;/&gt;</span><b>Write HTML</b><small>Type or paste your own HTML for full control.</small></button>
-    <button type="button" data-f="text"><span>✍</span><b>Plain text</b><small>A calm page to write on, like a personal email. Type @ to add their name. Bold and links are optional.</small></button>
-    <button type="button" data-f="upload"><span>📂</span><b>Upload HTML</b><small>Already have an email as an .html file? Open it here to edit and send.</small></button></div><input type="file" id="ed-upfile" accept=".html,.htm,.txt,text/html" hidden>
-    <p class="hint" style="margin:12px 0 0">Or use <b>Start from a template</b> above. You can change the format later and your words come with you.</p></div>
+  <div id="ed-choose" class="ed-choose" style="display:none"><h2>How would you like to write this email?</h2><div class="choose-grid">
+    <button type="button" data-f="builder"><span>${icon('templates', 22)}</span><b>Design it</b><small>Drag and drop text, images and buttons. No code needed.</small></button>
+    <button type="button" data-f="code"><span>${icon('code', 22)}</span><b>Write HTML</b><small>Type or paste your own HTML for full control.</small></button>
+    <button type="button" data-f="text"><span>${icon('edit', 22)}</span><b>Plain text</b><small>A calm page to write on, like a personal email. Type @ to add their name. Bold and links are optional.</small></button>
+    <button type="button" data-f="upload"><span>${icon('upload', 22)}</span><b>Upload HTML</b><small>Already have an email as an .html file? Open it here to edit and send.</small></button></div><input type="file" id="ed-upfile" accept=".html,.htm,.txt,text/html" hidden>
+    <p class="hint">Or use <b>Start from a template</b> above. You can change the format later and your words come with you.</p></div>
   <div class="editor">
     <div class="ed-bar">
-      <div class="seg" id="ed-fmt" role="group" aria-label="Email format"><button data-f="builder" title="Design with blocks, no code">🧱 Builder</button><button data-f="code" title="Write or paste HTML">&lt;/&gt; HTML code</button><button data-f="text" title="No design, just words">✍ Plain text</button></div>
-      <select id="ed-merge"><option value="">＋ Insert personalisation…</option>
+      <div class="seg" id="ed-fmt" role="group" aria-label="Email format"><button type="button" data-f="builder" title="Design with blocks, no code">${icon('templates', 14)} Builder</button><button type="button" data-f="code" title="Write or paste HTML">${icon('code', 14)} HTML code</button><button type="button" data-f="text" title="No design, just words">${icon('edit', 14)} Plain text</button></div>
+      <select id="ed-merge" aria-label="Insert personalisation"><option value="">Insert personalisation…</option>
         <option value="{{first_name|there}}">First name (fallback “there”)</option><option value="{{last_name}}">Last name</option>
         <option value="{{name}}">Full name</option><option value="{{email}}">Email address</option>
         <option value="{{unsubscribe_url}}">Unsubscribe link</option>
@@ -169,16 +194,16 @@ function createEditor(host, st, opts = {}) {
         <button class="small" data-b="button">Button</button><button class="small" data-b="image">Image</button><button class="small" data-b="divider">Divider</button>
       </span>
       <span class="grow"></span>
-      <div class="seg" id="ed-view"><button data-v="write">Write</button><button data-v="split">Side by side</button><button data-v="preview">Preview</button></div>
+      <div class="seg" id="ed-view" role="group" aria-label="View"><button type="button" data-v="write">Write</button><button type="button" data-v="split">Side by side</button><button type="button" data-v="preview">Preview</button></div>
     </div>
-    <div class="hint" id="ed-tip" style="display:none;padding:6px 2px">Tip: type <code>{{first_name|there}}</code> in any text block to greet each person by name.</div>
+    <div class="hint ed-tipline" id="ed-tip" style="display:none">Tip: type <code>{{first_name|there}}</code> in any text block to greet each person by name.</div>
     <div class="ed-body" id="ed-body">
-      <div class="ed-write" id="ed-write"><textarea id="ed-ta" spellcheck="false"></textarea><div id="ed-code" style="display:none"></div><div id="ed-writer" style="display:none"></div><div id="ed-builder" style="display:none"></div></div>
+      <div class="ed-write" id="ed-write"><textarea id="ed-ta" aria-label="Email content" spellcheck="false"></textarea><div id="ed-code" style="display:none"></div><div id="ed-writer" style="display:none"></div><div id="ed-builder" style="display:none"></div></div>
       <div class="ed-prev" id="ed-prev">
         <div class="prev-head">
-          <div class="seg" id="ed-pane"><button data-p="email">Email</button><button data-p="text">Plain-text version</button></div>
-          <div class="seg" id="ed-dev"><button data-d="desktop">🖥 Desktop</button><button data-d="mobile">📱 Phone</button></div>
-          <select id="ed-who" title="Preview as"><option value="">Sample contact (Jane Doe)</option></select>
+          <div class="seg" id="ed-pane"><button type="button" data-p="email">Email</button><button type="button" data-p="text">Plain-text version</button></div>
+          <div class="seg" id="ed-dev"><button type="button" data-d="desktop">Desktop</button><button type="button" data-d="mobile">Phone</button></div>
+          <select id="ed-who" title="Preview as" aria-label="Preview as"><option value="">Sample contact (Jane Doe)</option></select>
           <span class="hint" id="ed-size"></span>
         </div>
         <div class="envelope" id="ed-env"></div>
@@ -260,7 +285,7 @@ function createEditor(host, st, opts = {}) {
     // ----- the subject coach: a score, tips, a phone preview, ideas to start from, and what this client's own history shows
     {
       const box = $('#sc', host); let open = false, last = null, seq = 0, hist = null, goal = '';
-      const ICON = { warn: '⚠️', tip: '💡', good: '✅' };
+      const ICON = Object.fromEntries([['warn', 'alert'], ['tip', 'info'], ['good', 'check']].map(([k, n]) => [k, `<span class="cw-mark ${k === 'good' ? 'ok' : k}">${icon(n, 12, k === 'good' ? 'Good' : k === 'tip' ? 'Tip' : 'Warning')}</span>`]));
       const ask = async () => {
         const mine = ++seq;
         try { const r = await api('/coach/subject', 'POST', { subject: st.subject, preheader: st.preheader, mode: st.mode, html: st.html, text: st.text, goal }); if (mine === seq) { last = r; paint(); } }
@@ -277,7 +302,7 @@ function createEditor(host, st, opts = {}) {
         const has = !!(st.subject || '').trim(), top = r.checks.filter((c) => c.level === 'warn').slice(0, 2);
         const bar = has
           ? `<span class="sc-pill ${r.grade.replace(' ', '-')}" title="A guide to good practice, not a prediction of how many will open">${r.score}</span><b>${esc(r.grade[0].toUpperCase() + r.grade.slice(1))}</b><span class="hint" style="flex:1;min-width:140px">${top.length ? esc(top[0].text) : 'Nothing to fix. Open the tips for ideas.'}</span>`
-          : '<span>✨ <b>Subject coach</b></span><span class="hint" style="flex:1">Ideas and tips for your subject line</span>';
+          : `<span>${icon('sparkle', 14)} <b>Subject coach</b></span><span class="hint" style="flex:1;min-width:160px">Ideas and tips for your subject line</span>`;
         let body = '';
         if (open) {
           const ph = r.preview;
@@ -289,7 +314,7 @@ function createEditor(host, st, opts = {}) {
             <div class="hint">Replace anything in <mark>[brackets]</mark> with your own words. These are starting points, not promises.</div>
             <div id="sc-hist" style="margin-top:10px"></div></div>`;
         }
-        box.innerHTML = `<div class="sc-bar"><button type="button" class="small ${open ? '' : 'ghost'}" data-sc="toggle">${open ? '▾ Hide tips' : '▸ Tips and ideas'}</button>${bar}</div>${body}`;
+        box.innerHTML = `<div class="sc-bar"><button type="button" class="small ${open ? '' : 'ghost'}" data-sc="toggle" aria-expanded="${open}">${icon(open ? 'chevronDown' : 'chevronRight', 14)} ${open ? 'Hide tips' : 'Tips and ideas'}</button>${bar}</div>${body}`;
         if (open) history();
       }
       async function history() {
@@ -356,7 +381,7 @@ function createEditor(host, st, opts = {}) {
       const t = esc(p.text).replace(/(https?:\/\/[^\s<]+[^\s<.,;:!?)"'])/g, '<a href="$1" target="_blank" style="color:#2563eb">$1</a>');
       stage.innerHTML = `<div class="prev-text">${t || '<i>Nothing to preview yet.</i>'}</div>`;
     }
-    $('#ed-checks', host).innerHTML = spamBox(p.spam) + p.warnings.map((w) => `<div class="${w.level}">${w.level === 'ok' ? '✔' : w.level === 'error' ? '✖' : '⚠'} ${esc(w.msg)}</div>`).join('');
+    $('#ed-checks', host).innerHTML = spamBox(p.spam) + p.warnings.map((w) => `<div class="ed-check ${w.level}">${icon(w.level === 'ok' ? 'check' : w.level === 'error' ? 'x' : 'alert', 14, w.level === 'ok' ? 'Passed' : w.level === 'error' ? 'Problem' : 'Warning')} <span>${esc(w.msg)}</span></div>`).join('');
   });
   const livePreview = debounce(renderPreview, 250);
   const changed = () => { opts.onChange?.(st); if (view !== 'write') livePreview(); coachSoon?.(); };
@@ -372,7 +397,7 @@ function createEditor(host, st, opts = {}) {
       bar.innerHTML = `<b>Header &amp; footer</b>
         <label title="${headerSet ? 'Your logo or name and tagline at the very top' : 'Nothing is set up for the header yet'}"><input type="checkbox" id="fr-h" ${on('show_header', hv.enabled) ? 'checked' : ''} ${st.mode === 'text' ? 'disabled' : ''}> Header <small class="hint">${headerSet ? '(logo / name, tagline)' : '(not set up yet)'}</small></label>
         <label title="${footerSet ? 'Your message, social links and legal lines at the bottom' : 'Nothing is set up for the footer details yet'}"><input type="checkbox" id="fr-f" ${on('show_footer', ft.enabled) ? 'checked' : ''}> Footer details <small class="hint">${footerSet ? '(message, social links, legal)' : '(not set up yet)'}</small></label>
-        <span class="hint">🔒 The unsubscribe link${fr.address ? ' and your address are' : ' is'} always included.</span> <a href="#/settings/general" class="hint">Edit in Settings</a>`;
+        <span class="hint">The unsubscribe link${fr.address ? ' and your address are' : ' is'} always included.</span> <a href="#/settings/general" class="hint">Edit in Settings</a>`;
       const set = (k) => (e) => { st[k] = +e.target.checked; changed(); if (view === 'write') renderPreview(); };
       $('#fr-h', host).onchange = set('show_header'); $('#fr-f', host).onchange = set('show_footer');
     }).catch(() => { bar.hidden = true; });
@@ -405,9 +430,9 @@ function createEditor(host, st, opts = {}) {
     const f = e.target.files[0]; e.target.value = ''; if (!f) return;
     if (f.size > 1.5 * 1024 * 1024) return toast('That file is over 1.5 MB. Email HTML should be far smaller.', true);
     if (/\.(zip|docx?|pdf|png|jpe?g|gif)$/i.test(f.name)) return toast('Please choose an .html file.', true);
-    st.html = await f.text(); setFormat('code'); toast('Loaded ' + f.name);
+    st.html = await readText(f); setFormat('code'); toast('Loaded ' + f.name);
   };
-  $('#ed-view', host).onclick = (e) => { const v = e.target.dataset.v; if (v) { view = v; store.set('editorView', v); sync(); if (v !== 'write') renderPreview(); } };
+  $('#ed-view', host).onclick = (e) => { const v = e.target.closest('[data-v]')?.dataset.v; if (v) { view = v; store.set('editorView', v); sync(); if (v !== 'write') renderPreview(); } };
   $('#ed-dev', host).onclick = (e) => { const d = e.target.dataset.d; if (d) { device = d; sync(); renderPreview(); } };
   $('#ed-pane', host).onclick = (e) => { const p = e.target.dataset.p; if (p) { pane = p; sync(); renderPreview(); } };
   $('#ed-who', host).onchange = (e) => { contactId = e.target.value; renderPreview(); };
@@ -431,9 +456,9 @@ function createEditor(host, st, opts = {}) {
 
 function spamBox(sp) {
   if (!sp) return '';
-  const ic = sp.label === 'good' ? '🟢' : sp.label === 'review' ? '🟡' : '🔴';
+  const tone = { good: 'ok', review: 'warn', poor: 'err' }[sp.label];
   const word = { good: 'Low', review: 'Medium', poor: 'High' }[sp.label];
-  return `<details style="margin-bottom:6px"><summary><b>${ic} Spam score: ${word}</b> <span class="hint">(${sp.score} points — under 2.5 is good${sp.rules.length ? ', click for details' : ''})</span></summary>${sp.rules.map((r) => `<div class="warn" style="margin:4px 0 4px 16px">+${r.points} ${esc(r.why)} <span class="hint">${esc(r.fix)}</span></div>`).join('')}<div class="hint" style="margin-left:16px">An estimate of how spam filters may see this email, not a guarantee.</div></details>`;
+  return `<details class="ed-spam"><summary><span class="badge ${tone}">Spam score: ${word}</span> <span class="hint">(${sp.score} points, under 2.5 is good${sp.rules.length ? ', click for details' : ''})</span></summary>${sp.rules.map((r) => `<div class="warn" style="margin:4px 0 4px 16px">+${r.points} ${esc(r.why)} <span class="hint">${esc(r.fix)}</span></div>`).join('')}<div class="hint" style="margin-left:16px">An estimate of how spam filters may see this email, not a guarantee.</div></details>`;
 }
 
 let tplApi = null;
@@ -441,18 +466,36 @@ function templatePicker(st, editor, afterLoad) { return tplApi.picker(st, editor
 
 // ---------- views ----------
 const views = {};
-const NAV = [['dashboard', '🏠', 'Home'], ['campaigns', '📣', 'Campaigns'], ['contacts', '👥', 'Contacts'], ['forms', '📝', 'Signup forms'], ['templates', '🧩', 'Templates'], ['automations', '⚡', 'Automations'], ['deliverability', '🛡', 'Deliverability'], ['inbox', '📥', 'Inbox'], ['settings', '⚙️', 'Settings']];
+const NAV = [['dashboard', '', 'Home'], ['campaigns', '', 'Campaigns'], ['contacts', '', 'Contacts'], ['forms', '', 'Signup forms'], ['templates', '', 'Templates'], ['automations', '', 'Automations'], ['deliverability', '', 'Deliverability'], ['inbox', '', 'Inbox'], ['settings', '', 'Settings']];
 const main = $('#main');
-NAV.splice(1, 0, ['clients', '🏢', 'Clients']);
-NAV.splice(3, 0, ['reports', '📊', 'Reports']);
-NAV.splice(4, 0, ['calendar', '🗓', 'Calendar']);
-NAV.push(['analytics', '📈', 'Analytics']);
-NAV.push(['surveys', '📋', 'Surveys']);
-NAV.push(['texts', '💬', 'Texts']);
-const NAV_GROUPS = [['', ['dashboard']], ['Work', ['campaigns', 'texts', 'calendar', 'automations', 'analytics', 'inbox']], ['Audience', ['contacts', 'forms', 'surveys', 'templates']], ['Clients', ['clients', 'reports']], ['Tools', ['deliverability']]];
+NAV.splice(1, 0, ['clients', '', 'Clients']);
+NAV.splice(3, 0, ['reports', '', 'Reports']);
+NAV.splice(4, 0, ['calendar', '', 'Calendar']);
+NAV.push(['analytics', '', 'Analytics']);
+NAV.push(['surveys', '', 'Surveys']);
+NAV.push(['texts', '', 'Texts']);
+const NAV_GROUPS = [['', ['dashboard']], ['Engage', ['campaigns', 'texts', 'automations', 'calendar', 'inbox']], ['Audience', ['contacts', 'forms', 'surveys', 'templates']], ['Insights', ['analytics', 'reports', 'deliverability', 'transactional']], ['Workspace', ['clients']]];
+NAV.push(['transactional', '', 'Transactional']);
+const NAV_BY_ID = Object.fromEntries(NAV.map((n) => [n[0], n]));
 {
-  const byId = Object.fromEntries(NAV.map((n) => [n[0], n])), link = ([id, ic, label]) => `<a data-id="${id}" href="#/${id}">${ic} ${label}</a>`;
-  $('#nav').innerHTML = NAV_GROUPS.map(([label, ids]) => (label ? `<div class="nav-label">${label}</div>` : '') + ids.map((id) => byId[id]).filter(Boolean).map(link).join('')).join('') + '<div class="nav-spacer"></div>' + (byId.settings ? link(byId.settings) : '');
+  const link = ([id, , label]) => `<a data-id="${id}" href="#/${id}" title="${label}">${icon(id === 'dashboard' ? 'home' : id)}<span>${label}</span></a>`;
+  const shut = store.get('navShut', []);
+  $('#nav').innerHTML = NAV_GROUPS.map(([group, ids]) => (group ? `<button type="button" class="nav-label" data-group="${group}" aria-expanded="${!shut.includes(group)}">${group}${icon('chevronDown', 12)}</button>` : '')
+    + ids.map((id) => NAV_BY_ID[id]).filter(Boolean).map(link).join('')).join('') + '<div class="nav-spacer"></div>' + (NAV_BY_ID.settings ? link(NAV_BY_ID.settings) : '');
+  // a group can be folded away; the page you are on always stays in sight
+  const paint = () => NAV_GROUPS.forEach(([group, ids]) => {
+    if (!group) return;
+    const open = $(`#nav [data-group="${group}"]`).getAttribute('aria-expanded') === 'true';
+    ids.forEach((id) => { const a = $(`#nav a[data-id="${id}"]`); if (a) a.hidden = !open && !a.classList.contains('on'); });
+  });
+  window.__paintNav = paint;
+  $('#nav').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-group]'); if (!b) return;
+    b.setAttribute('aria-expanded', String(b.getAttribute('aria-expanded') !== 'true'));
+    store.set('navShut', $$('#nav [data-group][aria-expanded="false"]').map((x) => x.dataset.group));
+    paint();
+  });
+  paint();
 }
 
 // ---------- clients (workspaces): switcher, banner, manage page ----------
@@ -464,10 +507,15 @@ function switchClient(id) { setWs(id); history.replaceState(null, '', '#/'); loc
 
 // the Menu button of a narrow window: opens the full menu as a list, closes again after you choose something
 {
-  const mb = $('#menu-btn'), set = (on) => { document.body.classList.toggle('nav-open', on); mb.setAttribute('aria-expanded', String(on)); mb.textContent = on ? '✕ Close' : '☰ Menu'; };
+  const mb = $('#menu-btn'), set = (on) => { document.body.classList.toggle('nav-open', on); mb.setAttribute('aria-expanded', String(on)); mb.innerHTML = icon(on ? 'x' : 'menu') + (on ? 'Close' : 'Menu'); };
+  set(false);
   mb.onclick = () => set(!document.body.classList.contains('nav-open'));
   $('#nav').addEventListener('click', (e) => { if (e.target.closest('a')) set(false); });
   window.addEventListener('hashchange', () => set(false));
+  // the sidebar can shrink to icons
+  const rb = $('#rail-btn'), rail = (on) => { document.body.classList.toggle('rail', on); store.set('rail', on); rb.innerHTML = icon('sidebar') + (on ? '' : 'Collapse'); rb.title = on ? 'Expand the menu' : 'Collapse the menu'; rb.setAttribute('aria-label', rb.title); };
+  rb.onclick = () => rail(!document.body.classList.contains('rail'));
+  rail(store.get('rail', false));
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') set(false); });
 }
 
@@ -479,9 +527,9 @@ function applyClients(r) {
   const live = CLIENTS.filter((c) => !c.archived).sort((x, y) => (y.pinned ? 1 : 0) - (x.pinned ? 1 : 0)), warn = live.some((c) => c.id !== cur.id && c.problems), reply = live.some((c) => c.id !== cur.id && c.replies);
   let box = $('#ws-switch');
   if (!box) { box = document.createElement('div'); box.id = 'ws-switch'; $('.brand').after(box); }
-  box.innerHTML = `<button type="button" class="ws-btn" aria-haspopup="true"><i class="ws-dot"></i><span class="ws-name"><small>Working for</small><b>${esc(cur.name)}</b></span>${warn ? '<span class="ws-warn" title="Another client has a sign-in problem">!</span>' : reply ? '<span class="ws-warn info" title="A client replied to an approval request">💬</span>' : ''}<span class="ws-caret">▾</span></button>
-    <div class="ws-menu" hidden>${live.length > 6 ? '<input class="ws-find" type="search" placeholder="Find a client…" aria-label="Find a client" autocomplete="off">' : ''}<div class="ws-list">${live.map((c) => `<button type="button" data-ws="${c.id}" data-n="${esc(c.name.toLowerCase())}" class="${c.id === cur.id ? 'on' : ''}"><i class="ws-dot" style="background:${esc(c.color)}"></i><span>${c.pinned ? '📌 ' : ''}${esc(c.name)}</span>${c.problems ? '<em class="ws-bad">⚠ sign-in problem</em>' : c.replies ? `<em class="ws-rep">💬 ${c.replies} ${c.replies > 1 ? 'replies' : 'reply'}</em>` : `<em>${c.contacts} contacts</em>`}</button>`).join('')}</div><hr>
-    <button type="button" data-act="rename">✏️ Rename “${esc(cur.name)}”…</button><button type="button" data-act="new">＋ New client</button><button type="button" data-act="manage">⚙ Manage clients</button></div>`;
+  box.innerHTML = `<button type="button" class="ws-btn" aria-haspopup="true"><i class="ws-dot"></i><span class="ws-name"><small>Working for</small><b>${esc(cur.name)}</b></span>${warn ? '<span class="ws-warn" title="Another client has a sign-in problem">!</span>' : reply ? '<span class="ws-warn info" title="A client replied to an approval request" aria-label="A client replied">' + icon('mail', 11) + '</span>' : ''}<span class="ws-caret">▾</span></button>
+    <div class="ws-menu" hidden>${live.length > 6 ? '<input class="ws-find" type="search" placeholder="Find a client…" aria-label="Find a client" autocomplete="off">' : ''}<div class="ws-list">${live.map((c) => `<button type="button" data-ws="${c.id}" data-n="${esc(c.name.toLowerCase())}" class="${c.id === cur.id ? 'on' : ''}"><i class="ws-dot" style="background:${esc(c.color)}"></i><span>${c.pinned ? `${icon('star', 12)} ` : ''}${esc(c.name)}</span>${c.problems ? `<em class="ws-bad">${icon('alert', 12)} sign-in problem</em>` : c.replies ? `<em class="ws-rep">${icon('mail', 12)} ${c.replies} ${c.replies > 1 ? 'replies' : 'reply'}</em>` : `<em>${c.contacts} contacts</em>`}</button>`).join('')}</div><hr>
+    <button type="button" class="adm" data-act="rename">${icon('edit')} Rename “${esc(cur.name)}”…</button><button type="button" class="adm" data-act="new">${icon('plus')} New client</button><button type="button" data-act="manage">${icon('settings')} Manage clients</button></div>`;
   const menu = $('.ws-menu', box), find = $('.ws-find', box);
   $('.ws-btn', box).onclick = (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; if (!menu.hidden && find) { find.value = ''; $$('[data-ws]', menu).forEach((x) => { x.hidden = false; }); setTimeout(() => find.focus(), 20); } };
   if (find) { find.onclick = (e) => e.stopPropagation(); find.oninput = () => { const q = find.value.trim().toLowerCase(); $$('[data-ws]', menu).forEach((x) => { x.hidden = !!q && !x.dataset.n.includes(q); }); }; find.onkeydown = (e) => { if (e.key === 'Enter') { const f = $$('[data-ws]', menu).find((x) => !x.hidden); if (f) f.click(); } }; }
@@ -501,10 +549,16 @@ async function loadClients() {
   try { applyClients(await api('/workspaces')); } catch { /* the switcher keeps its last state */ }
 }
 document.addEventListener('click', (e) => { const m = $('.ws-menu'); if (m && !m.hidden && !e.target.closest('#ws-switch')) m.hidden = true; });
+document.addEventListener('keydown', (e) => { const m = $('.ws-menu'); if (e.key === 'Escape' && m && !m.hidden) { m.hidden = true; $('.ws-btn')?.focus(); } });
+// things that act as buttons without being one must answer Enter and Space too
+document.addEventListener('keydown', (e) => {
+  if (e.defaultPrevented || (e.key !== 'Enter' && e.key !== ' ') || !e.target.matches?.('[role="button"]:not(button):not(a)')) return;
+  e.preventDefault(); e.target.click();
+});
 
 let clApi = null;
 let settingsApi = null;
-function newClientModal() { return clApi.newClient(); }
+function newClientModal() { if (ownerOnly()) return; return clApi.newClient(); }
 loadClients();
 
 // ---------- theme (auto / light / dark) ----------
@@ -513,16 +567,51 @@ const getTheme = () => { try { return localStorage.getItem('mp_theme') || 'auto'
 function applyTheme(t) {
   if (t === 'auto') document.documentElement.removeAttribute('data-theme'); else document.documentElement.dataset.theme = t;
   try { localStorage.setItem('mp_theme', t); } catch {}
-  const b = $('#theme-btn'); if (b) b.textContent = { auto: '🌓 Theme: auto', light: '☀️ Theme: light', dark: '🌙 Theme: dark' }[t];
+  const b = $('#theme-btn'); if (b) { b.innerHTML = icon({ auto: 'auto', light: 'sun', dark: 'moon' }[t]); b.dataset.tip = 'Theme: ' + t; b.setAttribute('aria-label', `Theme: ${t}. Change theme`); }
 }
 const cycleTheme = () => applyTheme(THEMES[(THEMES.indexOf(getTheme()) + 1) % THEMES.length]);
 applyTheme(getTheme());
 {
-  const b = document.createElement('button'); b.id = 'theme-btn'; b.type = 'button'; b.className = 'small ghost'; b.style.cssText = 'margin:0 0 6px 6px;text-align:left'; b.onclick = cycleTheme;
-  $('.side-foot').before(b); applyTheme(getTheme());
-  const q = document.createElement('button'); q.id = 'qs-btn'; q.type = 'button'; q.className = 'qs'; q.innerHTML = '🔎 <span>Search</span> <span class="kbd">Ctrl K</span>'; q.onclick = () => openPalette();
-  $('.brand').after(q);
+  const bar = $('#topbar'), menu = createMenu();
+  const make = (id, cls, html, label, fn) => { const b = document.createElement('button'); b.id = id; b.type = 'button'; b.className = cls; b.innerHTML = html; if (label) b.setAttribute('aria-label', label); b.onclick = fn; bar.append(b); return b; };
+  make('qs-btn', 'qs', `${icon('search')}<span>Search or jump to…</span><span class="kbd">Ctrl K</span>`, 'Search', () => openPalette());
+  make('new-btn', 'primary', `${icon('plus')}<span>Create</span>`, 'Create', (e) => {
+    e.stopPropagation();
+    menu(e.currentTarget, [
+      [`${icon('campaigns')} Email campaign`, () => go('#/campaign/new')], [`${icon('mail')} One quick email`, () => composeModal()],
+      [`${icon('texts')} Text message`, () => go('#/texts')], [`${icon('automations')} Automation`, () => go('#/automations')],
+      [`${icon('upload')} Import contacts`, () => importModal()], [`${icon('forms')} Signup form`, () => go('#/forms')],
+      [`${icon('clients')} Client`, () => newClientModal()],
+    ]);
+  });
+  const wrap = document.createElement('span'); wrap.className = 'bell-wrap'; bar.append(wrap);
+  const bell = make('bell-btn', 'ghost icon', icon('bell'), 'Notifications', (e) => { e.stopPropagation(); notifications(e.currentTarget); }); wrap.append(bell);
+  make('theme-btn', 'ghost icon', '', 'Theme', cycleTheme);
+  applyTheme(getTheme());
 }
+// ---- notifications: the same alerts as the banner, one click away from anywhere
+let alertList = [];
+function notifications(anchor) {
+  const open = $('#notif'); if (open) return open.remove();
+  const el = document.createElement('div'); el.id = 'notif'; el.className = 'pop'; el.style.cssText = 'width:320px;max-width:92vw';
+  el.innerHTML = '<div class="pop-head">Notifications</div>' + (alertList.length ? alertList.map((a) => `<a class="pop-item" style="height:auto;padding:8px;align-items:flex-start" href="#/${a.kind === 'sending_paused' ? 'deliverability' : 'settings'}">${icon('alert')}<span><b>${esc(a.name)}</b><br><span class="hint">${esc(a.message || (a.level === 'error' ? 'Sign-in failed. Sending is paused.' : ''))}</span></span></a>`).join('') : '<p class="hint" style="padding:4px 8px 8px">Nothing needs you right now.</p>');
+  document.body.append(el);
+  const r = anchor.getBoundingClientRect(); el.style.top = r.bottom + 6 + 'px'; el.style.right = Math.max(8, innerWidth - r.right) + 'px';
+  const off = (e) => { if (e.type === 'keydown' ? e.key !== 'Escape' : (el.contains(e.target) && !e.target.closest('a'))) return; el.remove(); document.removeEventListener('click', off); document.removeEventListener('keydown', off); };
+  document.addEventListener('click', off); document.addEventListener('keydown', off);
+}
+// ---- breadcrumbs: group, section and (on a detail page) the thing itself, read from its heading
+const PARENT = { campaign: 'campaigns', automation: 'automations', form: 'forms', survey: 'surveys', text: 'texts', client: 'clients' };
+function crumbs() {
+  const [, name = 'dashboard', ...rest] = location.hash.slice(1).split('/');
+  const id = PARENT[name] || (NAV_BY_ID[name] ? name : 'dashboard'), item = NAV_BY_ID[id], group = NAV_GROUPS.find((g) => g[1].includes(id))?.[0];
+  const sep = icon('chevronRight', 12);
+  let detail = PARENT[name] || (rest.length && id !== 'settings') ? ($('#cs-title', main)?.value || $('h1', main)?.textContent || '').trim().slice(0, 60) : '';
+  if (detail === item?.[2]) detail = '';
+  $('#crumbs').innerHTML = (group ? `<span>${group}</span>${sep}` : '') + (detail ? `<a href="#/${id}">${item[2]}</a>${sep}<b>${esc(detail)}</b>` : `<b>${item ? item[2] : 'Home'}</b>`);
+}
+let crumbTimer;
+new MutationObserver(() => { clearTimeout(crumbTimer); crumbTimer = setTimeout(crumbs, 60); }).observe(main, { childList: true, subtree: true });
 $('#toast').setAttribute('aria-live', 'polite');
 
 // ---------- quick search / jump (Ctrl+K or /) ----------
@@ -536,8 +625,8 @@ async function openPalette() {
   let camps = [], contacts = [], idx = 0, shown = [];
   api('/campaigns').then((r) => { camps = r; draw(); }).catch(() => {});
   const ACTIONS = [
-    ['＋ New campaign', () => go('#/campaign/new')], ['✉ Send one quick email', () => composeModal()], ['⬆ Import contacts', () => importModal()],
-    ['🏢 New client', () => newClientModal()], ['🌓 Change theme', () => cycleTheme()], ['🎓 Take the tour', () => window.startMailPilotTour?.()],
+    ['New campaign', () => go('#/campaign/new'), 'plus'], ['Send one quick email', () => composeModal(), 'mail'], ['Import contacts', () => importModal(), 'upload'],
+    ['New client', () => newClientModal(), 'clients'], ['Change theme', () => cycleTheme(), 'sun'], ['Take the tour', () => window.startMailPilotTour?.(), 'help'],
   ];
   const norm = (x) => String(x || '').toLowerCase();
   const score = (txt, q) => { const t = norm(txt); if (!q) return 1; if (t.startsWith(q)) return 3; if (t.includes(' ' + q)) return 2.5; if (t.includes(q)) return 2; return 0; };
@@ -545,12 +634,12 @@ async function openPalette() {
     q = norm(q).trim();
     const out = [];
     const add = (group, ic, label, sub, fn) => out.push({ group, ic, label, sub, fn });
-    for (const [id, ic, label] of NAV) if (score(label, q)) add('Go to', ic, label, '', () => go('#/' + id));
-    for (const [label, fn] of ACTIONS) if (score(label, q)) add('Do', '', label, '', fn);
-    for (const c of CLIENTS.filter((x) => !x.archived)) if (score(c.name, q) && String(c.id) !== WS) add('Switch client', '🏢', c.name, c.replies || c.problems ? 'needs you' : '', () => switchClient(c.id));
+    for (const [id, , label] of NAV) if (score(label, q)) add('Go to', icon(id === 'dashboard' ? 'home' : id), label, '', () => go('#/' + id));
+    for (const [label, fn, ic] of ACTIONS) if (score(label, q)) add('Do', icon(ic), label, '', fn);
+    for (const c of CLIENTS.filter((x) => !x.archived)) if (score(c.name, q) && String(c.id) !== WS) add('Switch client', icon('clients'), c.name, c.replies || c.problems ? 'needs you' : '', () => switchClient(c.id));
     if (q) {
-      for (const c of camps.filter((x) => score(x.name, q) || score(x.subject, q)).slice(0, 6)) add('Campaigns', '📣', c.name, `${c.status} · ${c.subject || ''}`, () => go((['draft', 'scheduled'].includes(c.status) ? '#/campaign/edit/' : '#/campaign/') + c.id));
-      for (const c of contacts.slice(0, 6)) add('Contacts', '👤', c.email, `${c.first_name || ''} ${c.last_name || ''}`.trim(), () => editContact(c));
+      for (const c of camps.filter((x) => score(x.name, q) || score(x.subject, q)).slice(0, 6)) add('Campaigns', icon('campaigns'), c.name, `${c.status} · ${c.subject || ''}`, () => go((['draft', 'scheduled'].includes(c.status) ? '#/campaign/edit/' : '#/campaign/') + c.id));
+      for (const c of contacts.slice(0, 6)) add('Contacts', icon('user'), c.email, `${c.first_name || ''} ${c.last_name || ''}`.trim(), () => editContact(c));
     }
     return out.sort((x, y) => 0).slice(0, 24);
   }
@@ -564,6 +653,7 @@ async function openPalette() {
   const find = debounce(async () => { const q = input.value.trim(); if (q.length < 2) { contacts = []; draw(); return; } try { contacts = (await api('/contacts?limit=6&q=' + encodeURIComponent(q))).rows; } catch { contacts = []; } draw(); }, 200);
   const onKey = (e) => {
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+    else if (e.key === 'Tab') e.preventDefault();   // the search box is the only stop: the arrows choose
     else if (e.key === 'ArrowDown') { e.preventDefault(); idx = Math.min(shown.length - 1, idx + 1); draw(); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); idx = Math.max(0, idx - 1); draw(); }
     else if (e.key === 'Enter') { e.preventDefault(); run(idx); }
@@ -595,10 +685,12 @@ async function route() {
   window.__viewCleanup = null;
   const my = ++navToken;
   const [, name = 'dashboard', ...rest] = location.hash.slice(1).split('/');
+  setTimeout(() => { window.__paintNav?.(); crumbs(); }, 0);
   $$('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.id === (name === 'campaign' ? 'campaigns' : name === 'automation' ? 'automations' : name === 'form' ? 'forms' : name === 'survey' ? 'surveys' : name === 'text' ? 'texts' : name === 'client' ? 'clients' : name)));
   const v = views[name] || views.dashboard;
-  main.innerHTML = '<p class="sub">Loading…</p>';
-  try { await loadRefs(); if (my !== navToken) return; await v(...rest); } catch (e) { if (my === navToken) main.innerHTML = `<div class="card"><h2>Something went wrong</h2><p>${esc(e.message)}</p></div>`; }
+  main.innerHTML = skeleton(); main.classList.remove('view-in');
+  try { await loadRefs(); if (my !== navToken) return; await v(...rest); } catch (e) { if (my === navToken) { main.innerHTML = `<div class="card state-error" role="alert"><h2>${icon('alert')} This page could not load</h2><p>${esc(e.message)}</p><button type="button" id="retry">${icon('refresh')} Try again</button></div>`; $('#retry').onclick = route; } }
+  if (my === navToken) main.classList.add('view-in');
   if (my === navToken) window.scrollTo(0, 0);
 }
 window.addEventListener('hashchange', route);
@@ -606,6 +698,7 @@ const go = (h) => { location.hash = h; };
 
 // Dashboard
 // Campaigns list
+initTransactional({ $, $$, esc, toast, guard, api, modal, main, go, dt, views, nav: () => navToken, store, debounce });
 initCampaigns({ $, $$, esc, toast, guard, api, modal, main, go, dt, pct, every, nav: () => navToken, debounce, dupCampaign, campToTemplate, lockedEditModal, views, store });
 
 // Campaign editor (3 steps)
@@ -629,143 +722,198 @@ views.campaign = async (a, b) => {
   // the chosen account's extra From addresses (Settings → the account → More From addresses)
   const extraFroms = () => String(cache.accounts.find((a) => a.id == c.account_id)?.from_extra || '').split('\n').map((l) => l.trim()).filter(Boolean)
     .map((line) => ({ line, email: (line.match(/<([^<>]*)>$/)?.[1] ?? line).trim().toLowerCase() }));
-  let step = 1, cid = id, editor = null;
+  let step = 1, cid = id, editor = null, count_ = null;
+  const menu = createMenu();
   const save = async () => {
     if (!c.name.trim()) c.name = c.subject || 'Untitled campaign';
     if (cid) await api('/campaigns/' + cid, 'PUT', c); else { cid = (await api('/campaigns', 'POST', c)).id; if (/#\/campaign\/new/.test(location.hash)) history.replaceState(null, '', '#/campaign/edit/' + cid); }
   };
   // ---- autosave: changes are kept a couple of seconds after you stop typing, and when you leave the page
   let dirty = false, statusText = '';
-  const status = (t, bad) => { statusText = t; const el = $('#cs-status'); if (el) { el.textContent = t; el.style.color = bad ? 'var(--err)' : ''; } };
+  const status = (t, bad) => { statusText = t; const el = $('#cs-status'); if (el) { el.textContent = t; el.classList.toggle('bad', !!bad); } };
   const worthSaving = () => !!(cid || (c.subject || '').trim() || (c.html || '').trim() || (c.text || '').trim() || (c.name || '').trim());
   const doSave = async () => {
     if (!dirty || !worthSaving()) return;
     dirty = false; window.__campPending = false; status('Saving…');
-    try { await save(); status('Saved ✓ ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })); }
+    try { await save(); status('Saved ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })); }
     catch (e) { dirty = true; window.__campPending = true; status('Not saved yet: ' + e.message, true); }
   };
   const autosave = debounce(doSave, 2000);
   window.__campDirty = () => { dirty = true; window.__campPending = true; status('Unsaved changes…'); autosave(); };
   window.__campFlush = () => { if (dirty) doSave(); };
+  const num = (n) => Number(n || 0).toLocaleString();
+  const audienceNames = () => c.audience.all ? ['All subscribed contacts'] : [
+    ...cache.lists.filter((l) => c.audience.lists.includes(l.id)).map((l) => l.name),
+    ...cache.segments.filter((g) => (c.audience.segments || []).includes(g.id)).map((g) => g.name)];
+  const written = () => !!(c.subject && (stripMarker(c.html || '').trim() || (c.text || '').trim()));
+  // the three steps, each with a tick when it is done and a line saying what is in it
+  const paintSteps = () => {
+    const box = $('.cw-steps'); if (!box) return;
+    const who = audienceNames();
+    const info = [
+      ['Audience', who.length ? who.join(', ') : 'Choose who gets it', !!(c.account_id && who.length)],
+      ['Content', c.subject || 'Write the email', written()],
+      ['Review and send', c.status === 'scheduled' && c.scheduled_at ? 'Scheduled for ' + dt(c.scheduled_at) : 'Check, test, schedule', false],
+    ];
+    $$('button', box).forEach((b, i) => {
+      const [label, sub, done] = info[i];
+      b.classList.toggle('done', done); b.classList.toggle('on', step === i + 1);
+      if (step === i + 1) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current');
+      b.innerHTML = `<span class="cw-n">${done && step !== i + 1 ? icon('check', 14, 'Done') : i + 1}</span><span class="cw-t"><b>${label}</b><small>${esc(sub)}</small></span>`;
+    });
+  };
+  const goStep = guard(async (n) => { if (n === step) return; await save().catch(() => {}); step = n; render(); window.scrollTo(0, 0); });
   const render = () => {
-    main.innerHTML = `<div class="row between"><div><a class="hint" href="#/campaigns" id="cs-back">← All campaigns</a><input id="cs-title" class="h1-edit" maxlength="120" value="${esc(c.name)}" placeholder="${cid ? 'Untitled campaign' : 'Name your campaign'}" aria-label="Campaign name (click to rename)" title="Click to rename"><div class="hint" id="cs-status" aria-live="polite">${esc(statusText)}</div></div><div class="row">${cid ? '<button id="cs-dup">⧉ Duplicate</button><button class="danger" id="cs-del">🗑 Delete</button>' : ''}<button id="cs-save">Save draft</button></div></div>
-    <div class="steps">${['1 · Who & from', '2 · Write & preview', '3 · Review & send'].map((t, i) => `<button data-s="${i + 1}" class="${step === i + 1 ? 'on' : ''} ${[!!(c.account_id && (c.audience.all || (c.audience.lists || []).length || (c.audience.segments || []).length)), !!(c.subject && ((c.html || '').trim() || (c.text || '').trim())), false][i] ? 'done' : ''}">${t}</button>`).join('')}</div><div id="step"></div>`;
-    $('#cs-title').oninput = (e) => { c.name = e.target.value; window.__campDirty?.(); };
+    main.innerHTML = `<div class="page-head cw-head"><div class="cw-title"><input id="cs-title" class="h1-edit" maxlength="120" value="${esc(c.name)}" placeholder="${cid ? 'Untitled campaign' : 'Name your campaign'}" aria-label="Campaign name (click to rename)" title="Click to rename"><div class="cw-meta"><span class="badge ${esc(c.status || 'draft')}">${esc(c.status || 'draft')}</span><span id="cs-status" aria-live="polite">${esc(statusText)}</span></div></div><div class="row">${cid ? `<button type="button" id="cs-more" class="icon" aria-haspopup="menu" aria-label="More actions" title="Duplicate, save as template, delete">${icon('more')}</button>` : ''}<button type="button" id="cs-save">Save draft</button></div></div>
+    <div class="steps cw-steps" role="group" aria-label="Campaign steps">${[1, 2, 3].map((n) => `<button type="button" data-s="${n}"></button>`).join('')}</div><div id="step"></div>`;
+    $('#cs-title').oninput = (e) => { c.name = e.target.value; const n = $('#f-title'); if (n) n.value = c.name; window.__campDirty?.(); };
     $('#cs-title').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } };
     $('#cs-save').onclick = guard(async () => { await save(); toast('Draft saved'); });
-    $('#cs-dup')?.addEventListener('click', guard(async () => { await save(); await dupCampaign(cid); }));
-    $('#cs-del')?.addEventListener('click', guard(() => delCampaign(cid, c.name || 'this campaign', () => go('#/campaigns'))));
-    $$('.steps button').forEach((b) => b.onclick = guard(async () => { if (b.dataset.s != step) { await save().catch(() => {}); step = +b.dataset.s; render(); } }));
+    $('#cs-more')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      menu(e.currentTarget, [
+        [`${icon('copy')} Duplicate`, guard(async () => { await save(); await dupCampaign(cid); })],
+        [`${icon('templates')} Save as template`, guard(async () => { await save(); await campToTemplate({ ...c, id: cid }); })],
+        [`${icon('trash')} Delete…`, guard(() => delCampaign(cid, c.name || 'this campaign', () => go('#/campaigns'))), true],
+      ]);
+    });
+    $$('.cw-steps button').forEach((b) => b.onclick = () => goStep(+b.dataset.s));
+    paintSteps();
     [stepSetup, stepWrite, stepSend][step - 1]($('#step'));
   };
   function stepSetup(el) {
-    el.innerHTML = `<div class="card"><div class="two"><div class="field"><label>Send from</label><select id="f-acc">${cache.accounts.length ? cache.accounts.map((a) => `<option value="${a.id}" ${a.id == c.account_id ? 'selected' : ''}>${esc(a.name)} — ${esc(a.from_email || 'test sink')}</option>`).join('') : '<option value="">No accounts yet</option>'}</select>
-      ${cache.accounts.length ? '' : '<div class="hint"><a href="#/settings">Add a sending account in Settings first.</a></div>'}</div><div class="field" id="f-from-box"></div></div></div>
-    <div class="card"><h2>Who should receive it?</h2>
-      ${cache.lists.length ? `<div class="chips" id="f-lists">${cache.lists.map((l) => `<span class="chip ${c.audience.lists.includes(l.id) ? 'on' : ''}" data-id="${l.id}">${esc(l.name)} (${l.subscribed})</span>`).join('')}</div>` : '<p>You have no lists yet. <a href="#/contacts">Import contacts</a> first.</p>'}
-      ${cache.segments.length ? `<div class="hint" style="margin-top:12px">Or segments (contacts matching rules, e.g. “opened recently”):</div><div class="chips" id="f-segs">${cache.segments.map((g) => `<span class="chip ${(c.audience.segments || []).includes(g.id) ? 'on' : ''}" data-id="${g.id}">${esc(g.name)} (${g.count})</span>`).join('')}</div>` : ''}
-      ${cache.lists.length || cache.segments.length ? `<details style="margin-top:12px" ${(c.audience.excludeLists || []).length || (c.audience.excludeSegments || []).length ? 'open' : ''}><summary class="hint">Exclude contacts…</summary><div class="chips" id="f-ex" style="margin-top:6px">${cache.lists.map((l) => `<span class="chip ${(c.audience.excludeLists || []).includes(l.id) ? 'on' : ''}" data-k="excludeLists" data-id="${l.id}">not in ${esc(l.name)}</span>`).join('')}${cache.segments.map((g) => `<span class="chip ${(c.audience.excludeSegments || []).includes(g.id) ? 'on' : ''}" data-k="excludeSegments" data-id="${g.id}">not ${esc(g.name)}</span>`).join('')}</div></details>` : ''}
-      <label style="margin-top:14px"><input type="checkbox" id="f-all" ${c.audience.all ? 'checked' : ''}> Or send to <b>all</b> subscribed contacts</label>
-      <div class="field" style="margin-top:12px"><label>Only contacts with these tags <span class="hint">(optional, comma-separated)</span></label><input id="f-tags" value="${esc((c.audience.tags || []).join(', '))}"></div>
-      <div id="f-count" class="hint"></div></div>
-    <button class="primary" id="next">Next: write the email →</button>`;
-    const count = debounce(guard(async () => { const r = await api('/audience/count', 'POST', c.audience); $('#f-count', el).innerHTML = `<b>${r.count}</b> subscribed contact(s) will receive this. Unsubscribed and bounced contacts are always skipped.`; }), 200);
-    count();
+    if (!cache.accounts.some((x) => x.id == c.account_id) && cache.accounts.length) c.account_id = cache.accounts[0].id; // the box shows the first account, so use it
+    const pick = (kind, x, on, n, key = '') => `<button type="button" class="cw-pick ${on ? 'on' : ''}" aria-pressed="${on}" data-id="${x.id}"${key ? ` data-k="${key}"` : ''}><span class="cw-box">${icon('check', 12)}</span><span class="cw-pn">${kind}${esc(x.name)}</span>${n == null ? '' : `<span class="cw-pc">${num(n)}</span>`}</button>`;
+    const exOpen = (c.audience.excludeLists || []).length || (c.audience.excludeSegments || []).length;
+    el.innerHTML = `<div class="cw-cols"><div class="cw-main">
+    <section class="cw-panel" id="f-name"><h2>Details</h2><div class="two"><div class="field"><label for="f-title">Campaign name</label><input id="f-title" maxlength="120" value="${esc(c.name)}" placeholder="e.g. Spring newsletter"><div class="hint">Only you see this.</div></div>
+      <div class="field"><label for="f-acc">Send from</label><select id="f-acc">${cache.accounts.length ? cache.accounts.map((a) => `<option value="${a.id}" ${a.id == c.account_id ? 'selected' : ''}>${esc(a.name)} (${esc(a.from_email || 'test sink')})</option>`).join('') : '<option value="">No accounts yet</option>'}</select>
+      ${cache.accounts.length ? '' : '<div class="hint"><a href="#/settings">Add a sending account in Settings first.</a></div>'}</div></div><div class="field" id="f-from-box"></div></section>
+    <section class="cw-panel"><h2>Who should receive it?</h2>
+      <label class="cw-all"><input type="checkbox" id="f-all" ${c.audience.all ? 'checked' : ''}> <span>Send to <b>all</b> subscribed contacts</span></label>
+      <div class="cw-choose ${c.audience.all ? 'off' : ''}">
+      ${cache.lists.length ? `<h3>Lists</h3><div class="cw-picks" id="f-lists">${cache.lists.map((l) => pick('', l, c.audience.lists.includes(l.id), l.subscribed)).join('')}</div>` : `<p class="hint">You have no lists yet. <a href="#/contacts">Import contacts</a> first.</p>`}
+      ${cache.segments.length ? `<h3>Segments <span class="hint">contacts matching rules, e.g. “opened recently”</span></h3><div class="cw-picks" id="f-segs">${cache.segments.map((g) => pick('', g, (c.audience.segments || []).includes(g.id), g.count)).join('')}</div>` : ''}</div>
+      ${cache.lists.length || cache.segments.length ? `<details class="cw-more" ${exOpen ? 'open' : ''}><summary>Exclude some contacts</summary><div class="cw-picks" id="f-ex">${cache.lists.map((l) => pick('Not in ', l, (c.audience.excludeLists || []).includes(l.id), null, 'excludeLists')).join('')}${cache.segments.map((g) => pick('Not ', g, (c.audience.excludeSegments || []).includes(g.id), null, 'excludeSegments')).join('')}</div></details>` : ''}
+      <div class="field cw-tags"><label for="f-tags">Only contacts with these tags <span class="hint">(optional, comma-separated)</span></label><input id="f-tags" value="${esc((c.audience.tags || []).join(', '))}"></div></section></div>
+    <aside class="cw-side"><div class="cw-panel cw-count"><span class="cw-label">Estimated recipients</span><div id="f-count" aria-live="polite"><b>…</b></div>
+      <div id="f-chosen"></div><p class="hint">Unsubscribed and bounced contacts are always skipped.</p>
+      <button type="button" class="primary" id="next">Next: write the email ${icon('chevronRight', 14)}</button></div></aside></div>`;
+    const chosen = () => { const who = audienceNames(); $('#f-chosen', el).innerHTML = who.length ? `<ul>${who.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : '<p class="hint">Nothing chosen yet. Tick a list or segment.</p>'; };
+    let seq = 0;
+    const count = debounce(guard(async () => { const mine = ++seq; const r = await api('/audience/count', 'POST', c.audience); if (mine !== seq) return; count_ = r.count; $('#f-count', el).innerHTML = `<b>${num(r.count)}</b><span>subscribed contact${r.count === 1 ? '' : 's'}</span>`; }), 200);
+    const changed = () => { $('#f-count', el).classList.add('busy'); count(); setTimeout(() => $('#f-count', el)?.classList.remove('busy'), 450); chosen(); paintSteps(); };
+    count(); chosen();
     const drawFrom = () => {
       const acc = cache.accounts.find((a) => a.id == c.account_id), more = extraFroms();
       if (c.from_addr && !more.some((f) => f.email === c.from_addr)) c.from_addr = '';
-      $('#f-from-box', el).innerHTML = more.length ? `<label>From address</label><select id="f-from"><option value="">${esc(acc.from_email)} (usual)</option>${more.map((f) => `<option value="${esc(f.email)}" ${f.email === c.from_addr ? 'selected' : ''}>${esc(f.line)}</option>`).join('')}</select>` : '';
+      const box = $('#f-from-box', el); box.hidden = !more.length;
+      box.innerHTML = more.length ? `<label for="f-from">From address</label><select id="f-from"><option value="">${esc(acc.from_email)} (usual)</option>${more.map((f) => `<option value="${esc(f.email)}" ${f.email === c.from_addr ? 'selected' : ''}>${esc(f.line)}</option>`).join('')}</select>` : '';
       $('#f-from', el)?.addEventListener('change', (e) => { c.from_addr = e.target.value; });
     };
     drawFrom();
-    $('#f-acc', el).onchange = (e) => { c.account_id = +e.target.value; drawFrom(); };
-    $('#f-lists', el)?.addEventListener('click', (e) => { const id = +e.target.dataset.id; if (!id) return; const s = new Set(c.audience.lists); s.has(id) ? s.delete(id) : s.add(id); c.audience.lists = [...s]; e.target.classList.toggle('on'); count(); });
-    const toggleIn = (key) => (e) => { const id = +e.target.dataset.id; if (!id) return; const k = e.target.dataset.k || key; const s = new Set(c.audience[k] || []); s.has(id) ? s.delete(id) : s.add(id); c.audience[k] = [...s]; e.target.classList.toggle('on'); count(); };
+    $('#f-title', el).oninput = (e) => { c.name = e.target.value; $('#cs-title').value = c.name; };
+    $('#f-acc', el).onchange = (e) => { c.account_id = +e.target.value; drawFrom(); paintSteps(); };
+    const toggleIn = (key) => (e) => {
+      const b = e.target.closest('.cw-pick'); if (!b) return;
+      const n = +b.dataset.id, k = b.dataset.k || key, s = new Set(c.audience[k] || []);
+      s.has(n) ? s.delete(n) : s.add(n); c.audience[k] = [...s];
+      b.classList.toggle('on', s.has(n)); b.setAttribute('aria-pressed', s.has(n));
+      window.__campDirty?.(); changed();
+    };
+    $('#f-lists', el)?.addEventListener('click', toggleIn('lists'));
     $('#f-segs', el)?.addEventListener('click', toggleIn('segments'));
     $('#f-ex', el)?.addEventListener('click', toggleIn());
-    $('#f-all', el).onchange = (e) => { c.audience.all = e.target.checked; count(); };
-    $('#f-tags', el).oninput = (e) => { c.audience.tags = e.target.value.split(',').map((t) => t.trim()).filter(Boolean); count(); };
+    $('#f-all', el).onchange = (e) => { c.audience.all = e.target.checked; $('.cw-choose', el).classList.toggle('off', e.target.checked); changed(); };
+    $('#f-tags', el).oninput = (e) => { c.audience.tags = e.target.value.split(',').map((t) => t.trim()).filter(Boolean); changed(); };
     $('#next', el).onclick = guard(async () => { if (!c.account_id) throw new Error('Choose a sending account.'); await save(); step = 2; render(); });
   }
   function stepWrite(el) {
-    el.innerHTML = `<div class="row" style="margin-bottom:12px"><button id="tpl">🧩 Start from a template</button><button id="stpl">💾 Save as template</button></div><div id="ed"></div>
-    <div class="row" style="margin-top:16px"><button id="back">← Back</button><button class="primary" id="next">Next: review & send →</button></div>`;
-    editor = createEditor($('#ed', el), c, { chooser: true, ab: true, frame: true, getAccountId: () => c.account_id, onChange: () => window.__campDirty?.() });
-    $('#tpl', el).onclick = templatePicker(c, editor);
+    el.innerHTML = `<div class="cw-toolbar"><button type="button" id="tpl">${icon('templates')} Start from a template</button><button type="button" id="stpl" class="ghost">${icon('download')} Save as template</button></div><div id="ed"></div>
+    <div class="cw-foot"><button type="button" id="back">${icon('chevronLeft', 14)} Back</button><button type="button" class="primary" id="next">Next: review and send ${icon('chevronRight', 14)}</button></div>`;
+    editor = createEditor($('#ed', el), c, { chooser: true, ab: true, frame: true, getAccountId: () => c.account_id, onChange: () => { window.__campDirty?.(); paintSteps(); } });
+    $('#tpl', el).onclick = templatePicker(c, editor, paintSteps);
     $('#stpl', el).onclick = guard(async () => { await save(); await campToTemplate({ ...c, id: cid }); });
     $('#back', el).onclick = () => { step = 1; render(); };
-    $('#next', el).onclick = guard(async () => { await save(); step = 3; render(); });
+    $('#next', el).onclick = guard(async () => { await save(); step = 3; render(); window.scrollTo(0, 0); });
   }
   async function stepSend(el) {
+    if (!el.firstChild) el.innerHTML = skeleton(5);
     const nAtt = cid ? (await api(`/attachments?scope=campaign&owner_id=${cid}`).catch(() => [])).length : 0;
     const prev = await api('/preview', 'POST', { mode: c.mode, subject: c.subject, subject_b: c.subject_b, preheader: c.preheader, html: c.html, text: c.text, show_header: c.show_header ?? undefined, show_footer: c.show_footer ?? undefined, account_id: c.account_id, attachments: nAtt, name: c.name, utm_on: c.utm_on, utm_source: c.utm_source, utm_medium: c.utm_medium, utm_campaign: c.utm_campaign });
     const cnt = (await api('/audience/count', 'POST', c.audience)).count;
+    count_ = cnt;
     const acc = cache.accounts.find((a) => a.id == c.account_id);
     const ap0 = cid ? await api(`/campaigns/${cid}/approval`) : null;
     const needAppr = !!ap0?.required && ap0.state !== 'approved';
     const blocking = prev.warnings.some((w) => w.level === 'error') || !cnt || !acc || needAppr;
-    const num = (n) => Number(n || 0).toLocaleString();
     const nine = (d) => { const x = new Date(); x.setDate(x.getDate() + d); x.setHours(9, 0, 0, 0); return x; };
     const monday = (() => { const x = new Date(); x.setDate(x.getDate() + ((8 - x.getDay()) % 7 || 7)); x.setHours(9, 0, 0, 0); return x; })();
     const localIso = (x) => new Date(x.getTime() - x.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
     const picks = [['In 1 hour', new Date(Date.now() + 3600000)], ['Tomorrow 9:00', nine(1)], ['Monday 9:00', monday]];
     const reqAppr = !!ap0?.required;
-    el.innerHTML = `${reqAppr ? '<div class="card" id="appr"></div>' : ''}
-      <div class="card send-sum"><h2>Ready to send?</h2><div class="sum-grid">
-        <div><span class="hint">To</span><b>${cnt ? `${num(cnt)} ${cnt === 1 ? 'recipient' : 'recipients'}` : '<span style="color:var(--err)">nobody yet</span>'}</b> <a href="#" data-goto="1">Change</a></div>
-        <div><span class="hint">From</span><b>${esc(acc?.name || 'no account chosen')}</b>${acc?.from_email ? ` <span class="hint">${esc(c.from_addr || acc.from_email)}</span>` : ''} <a href="#" data-goto="1">Change</a></div>
-        <div><span class="hint">Subject</span><b>${c.subject ? esc(c.subject) : '<span style="color:var(--err)">none yet</span>'}</b> <a href="#" data-goto="2">Edit</a></div>
-        <div><span class="hint">Format</span><b>${c.mode === 'text' ? '✍ Plain text' : '🧱 HTML email'}</b>${c.subject_b ? ' · A/B subject test' : ''} <a href="#" data-goto="2">Edit</a></div></div></div>
+    const mark = (lvl) => `<span class="cw-mark ${lvl}">${icon(lvl === 'ok' ? 'check' : lvl === 'err' ? 'x' : 'alert', 14, lvl === 'ok' ? 'Passed' : lvl === 'err' ? 'Problem' : 'Warning')}</span>`;
+    const check = (lvl, html) => `<li>${mark(lvl)}<div>${html}</div></li>`;
+    const row = (k, v, to, label) => `<div class="cw-row"><dt>${k}</dt><dd>${v}</dd><button type="button" class="small ghost" data-goto="${to}">${label}</button></div>`;
+    const bad = (t) => `<span class="cw-bad">${t}</span>`;
+    el.innerHTML = `<div class="cw-cols"><div class="cw-main">${reqAppr ? '<section class="cw-panel" id="appr"></section>' : ''}
+      <section class="cw-panel"><h2>Summary</h2><dl class="cw-sum">
+        ${row('To', `${cnt ? `<b>${num(cnt)} ${cnt === 1 ? 'recipient' : 'recipients'}</b>` : bad('Nobody yet')}<span class="hint">${esc(audienceNames().join(', '))}</span>`, 1, 'Change')}
+        ${row('From', `<b>${esc(acc?.name || 'No account chosen')}</b>${acc?.from_email ? `<span class="hint">${esc(c.from_addr || acc.from_email)}</span>` : ''}`, 1, 'Change')}
+        ${row('Subject', `<b>${c.subject ? esc(c.subject) : bad('None yet')}</b>${c.preheader ? `<span class="hint">${esc(c.preheader)}</span>` : ''}`, 2, 'Edit')}
+        ${row('Format', `<b>${c.mode === 'text' ? 'Plain text' : 'HTML email'}</b>${c.subject_b ? '<span class="hint">A/B subject test</span>' : ''}`, 2, 'Edit')}</dl></section>
       <div id="smart"></div>
-      <div class="two"><div>
-        <div class="card"><h2>Checklist</h2><ul class="check-list" style="list-style:none;padding:0">
-        <li>${acc ? '✅' : '✖'} Sending from <b>${esc(acc?.name || 'nobody')}</b></li>
-        <li>${cnt ? '✅' : '✖'} <b>${cnt}</b> recipient(s)</li>
-        ${prev.warnings.map((w) => `<li>${w.level === 'ok' ? '✅' : w.level === 'error' ? '✖' : '⚠️'} ${esc(w.msg)}</li>`).join('')}
-        <li>✅ Unsubscribe link ${/unsubscribe_url/.test(c.html + c.text) ? 'included' : 'added automatically'}</li>
-        <li>${{ good: '✅', review: '⚠️', poor: '❌' }[prev.spam.label]} Spam score: <b>${{ good: 'Low', review: 'Medium', poor: 'High' }[prev.spam.label]}</b> (${prev.spam.score} points)${prev.spam.rules.map((r) => `<div class="hint" style="margin-left:22px">+${r.points} ${esc(r.why)} ${esc(r.fix)}</div>`).join('')}</li></ul>
-          <div class="row" style="margin:6px 0 10px"><button class="small" id="lk">🔎 Check my links against blocklists</button>${c.mode === 'html' ? '<button class="small" id="im">🖼 Check my pictures</button>' : ''}</div><div id="im-res" class="hint"></div><div id="lk-res" class="hint"></div></div>
-        <div class="card"><h2>Send a test first</h2><div class="field"><input id="test-to" placeholder="you@example.com" value="${esc(store.get('testTo', ''))}"><div class="hint">Separate several addresses with commas.</div></div><button id="test">Send test email</button></div></div>
-      <div class="card send-when"><h2>When should it go?</h2>
-        <label><input type="radio" name="when" value="now" checked> Send now</label><label><input type="radio" name="when" value="later"> Schedule for later</label>
-        <div class="chips" id="when-pick" style="margin:8px 0">${picks.map(([l, d], i) => `<span class="chip" data-p="${i}">${l}</span>`).join('')}</div>
-        <input type="datetime-local" id="when-at" style="margin:0 0 4px" disabled><div class="hint" style="margin-bottom:14px">Your local time (${esc(Intl.DateTimeFormat().resolvedOptions().timeZone)})</div>
-        <div class="row"><button id="back">← Back</button><button class="primary big" id="go" ${blocking ? 'disabled' : ''}>${needAppr ? 'Waiting for client approval' : `Send to ${num(cnt)} ${cnt === 1 ? 'recipient' : 'recipients'}`}</button></div>
-        <div class="hint">Pace: ${acc ? `${acc.per_minute}/minute${acc.effective_cap ? `, max ${acc.effective_cap}/day today${acc.warmup ? ' (warm-up)' : ''}` : ''}` : ''}${acc?.effective_cap && cnt > acc.effective_cap ? `. <b>This will take several days</b> — it continues automatically while MailPilot is open.` : ''} (change in Settings). Keep MailPilot open until the campaign finishes.</div></div></div>
-      <details class="card more" id="more"><summary><b>More options</b> <span class="hint">smart sending · tracking · attachments · replies${reqAppr ? '' : ' · client approval'}</span></summary><div style="margin-top:14px">
-        <h3 class="mh">Smart sending</h3>${c.subject_b ? `<label><input type="checkbox" id="ab-auto" ${c.ab_auto ? 'checked' : ''}> <b>Auto-pick the winning subject.</b> Send A and B to a small test group, then send the better one to everyone else.</label>
-        <div class="row" id="ab-opts" style="margin:6px 0 10px 24px;${c.ab_auto ? '' : 'display:none'}">Test group <select id="ab-pct" style="width:auto">${[10, 20, 30, 50].map((v) => `<option ${v == (c.ab_pct || 20) ? 'selected' : ''} value="${v}">${v}%</option>`).join('')}</select> · decide after <select id="ab-hrs" style="width:auto">${[1, 2, 4, 8, 24].map((v) => `<option ${v == (c.ab_hours || 4) ? 'selected' : ''} value="${v}">${v} hour${v > 1 ? 's' : ''}</option>`).join('')}</select><span class="hint">Needs open tracking to be reachable; if no data, subject A wins.</span></div>` : '<div class="hint">Tip: add a “Subject B” in the editor to unlock automatic A/B testing.</div>'}
-        <label style="margin-top:8px"><input type="checkbox" id="opt" ${c.send_optimized ? 'checked' : ''}> <b>Send time optimization.</b> Each contact gets the email at the hour they usually open, within the next 24 hours.</label>
-        <div class="hint" id="opt-info" style="margin-left:24px"></div>
-        <h3 class="mh">Tracking</h3><label ${c.mode === 'text' ? 'hidden' : ''}><input type="checkbox" id="t-o" ${c.track_opens ? 'checked' : ''}> Track opens</label>
-        <label><input type="checkbox" id="t-c" ${c.track_clicks ? 'checked' : ''}> Track link clicks</label>
+      <section class="cw-panel"><h2>Checklist</h2><ul class="cw-checks">
+        ${check(acc ? 'ok' : 'err', `Sending from <b>${esc(acc?.name || 'nobody')}</b>`)}
+        ${check(cnt ? 'ok' : 'err', `<b>${num(cnt)}</b> recipient${cnt === 1 ? '' : 's'}`)}
+        ${prev.warnings.map((w) => check(w.level === 'ok' ? 'ok' : w.level === 'error' ? 'err' : 'warn', esc(w.msg))).join('')}
+        ${check('ok', `Unsubscribe link ${/unsubscribe_url/.test(c.html + c.text) ? 'included' : 'added automatically'}`)}
+        ${check({ good: 'ok', review: 'warn', poor: 'err' }[prev.spam.label], `Spam score: <b>${{ good: 'Low', review: 'Medium', poor: 'High' }[prev.spam.label]}</b> (${prev.spam.score} points)${prev.spam.rules.map((r) => `<div class="hint">+${r.points} ${esc(r.why)} ${esc(r.fix)}</div>`).join('')}`)}</ul>
+        <div class="row"><button type="button" class="small" id="lk">${icon('link', 14)} Check links against blocklists</button>${c.mode === 'html' ? `<button type="button" class="small" id="im">${icon('image', 14)} Check pictures</button>` : ''}</div><div id="im-res" class="cw-res hint" aria-live="polite"></div><div id="lk-res" class="cw-res hint" aria-live="polite"></div></section>
+      <section class="cw-panel"><h2>Send a test first</h2><div class="cw-inline"><input id="test-to" placeholder="you@example.com" aria-label="Send the test to" value="${esc(store.get('testTo', ''))}"><button type="button" id="test">${icon('send', 14)} Send test email</button></div><div class="hint">Separate several addresses with commas.</div></section>
+      <details class="cw-panel cw-options" id="more"><summary><b>More options</b> <span class="hint">smart sending · tracking · attachments · replies${reqAppr ? '' : ' · client approval'}</span></summary><div class="cw-opt-body">
+        <h3 class="mh">Smart sending</h3>${c.subject_b ? `<label class="cw-opt"><input type="checkbox" id="ab-auto" ${c.ab_auto ? 'checked' : ''}> <span><b>Auto-pick the winning subject.</b> Send A and B to a small test group, then send the better one to everyone else.</span></label>
+        <div class="row" id="ab-opts" style="${c.ab_auto ? '' : 'display:none'}">Test group <select id="ab-pct" aria-label="Test group size">${[10, 20, 30, 50].map((v) => `<option ${v == (c.ab_pct || 20) ? 'selected' : ''} value="${v}">${v}%</option>`).join('')}</select> decide after <select id="ab-hrs" aria-label="Decide after">${[1, 2, 4, 8, 24].map((v) => `<option ${v == (c.ab_hours || 4) ? 'selected' : ''} value="${v}">${v} hour${v > 1 ? 's' : ''}</option>`).join('')}</select><span class="hint">Needs open tracking to be reachable; if no data, subject A wins.</span></div>` : '<div class="hint">Tip: add a “Subject B” in the editor to unlock automatic A/B testing.</div>'}
+        <label class="cw-opt"><input type="checkbox" id="opt" ${c.send_optimized ? 'checked' : ''}> <span><b>Send time optimization.</b> Each contact gets the email at the hour they usually open, within the next 24 hours.</span></label>
+        <div class="hint" id="opt-info"></div>
+        <h3 class="mh">Tracking</h3><label class="cw-opt" ${c.mode === 'text' ? 'hidden' : ''}><input type="checkbox" id="t-o" ${c.track_opens ? 'checked' : ''}> <span>Track opens</span></label>
+        <label class="cw-opt"><input type="checkbox" id="t-c" ${c.track_clicks ? 'checked' : ''}> <span>Track link clicks</span></label>
         <div class="hint">Tracking only works for recipients if your <a href="#/settings">public address</a> is reachable from the internet.</div>
-        <hr><div id="extras"></div><hr><div id="replies"></div><hr><h2>Email headers</h2><p class="hint" style="margin-top:-6px">Optional. Extra headers your provider or mail filters look for, one per line. Most campaigns need none.</p><textarea id="f-headers" rows="3" placeholder="X-Campaign-Group: spring" aria-label="Extra email headers">${esc(c.headers || '')}</textarea>${reqAppr ? '' : '<hr><div id="appr"></div>'}</div></details>`;
-    $$('[data-goto]', el).forEach((a) => a.onclick = guard(async (e) => { e.preventDefault(); await save().catch(() => {}); step = +a.dataset.goto; render(); }));
-    $('#when-pick', el).onclick = (e) => { const d = picks[+e.target.dataset.p]?.[1]; if (!d) return; $('[name=when][value=later]', el).checked = true; $('#when-at', el).disabled = false; $('#when-at', el).value = localIso(d); };
+        <hr><div id="extras"></div><hr><div id="replies"></div><hr><h2>Email headers</h2><p class="hint">Optional. Extra headers your provider or mail filters look for, one per line. Most campaigns need none.</p><textarea id="f-headers" rows="3" placeholder="X-Campaign-Group: spring" aria-label="Extra email headers">${esc(c.headers || '')}</textarea>${reqAppr ? '' : '<hr><div id="appr"></div>'}</div></details></div>
+      <aside class="cw-side"><section class="cw-panel send-when"><h2>When should it go?</h2>
+        <label class="cw-radio"><input type="radio" name="when" value="now" checked> <span><b>Send now</b></span></label><label class="cw-radio"><input type="radio" name="when" value="later"> <span><b>Schedule for later</b></span></label>
+        <div class="chips" id="when-pick">${picks.map(([l], i) => `<button type="button" class="chip" data-p="${i}">${l}</button>`).join('')}</div>
+        <input type="datetime-local" id="when-at" aria-label="Date and time to send" disabled><div class="hint">Your local time (${esc(Intl.DateTimeFormat().resolvedOptions().timeZone)})</div>
+        <button type="button" class="primary cw-go" id="go" ${blocking ? 'disabled' : ''}>${icon('send')} <span id="go-l">${needAppr ? 'Waiting for client approval' : `Send to ${num(cnt)} ${cnt === 1 ? 'recipient' : 'recipients'}`}</span></button>
+        ${blocking && !needAppr ? '<div class="hint cw-bad">Fix the problems in the checklist first.</div>' : ''}
+        <div class="hint">${acc ? `Pace: ${acc.per_minute || 30}/minute${acc.effective_cap ? `, max ${acc.effective_cap}/day today${acc.warmup ? ' (warm-up)' : ''}` : ''}${acc.effective_cap && cnt > acc.effective_cap ? '. <b>This will take several days</b>. It continues automatically while MailPilot is open.' : '.'} (Change in Settings.) ` : ''}Keep MailPilot open until the campaign finishes.</div>
+        <button type="button" class="ghost small" id="back">${icon('chevronLeft', 14)} Back to the email</button></section></aside></div>`;
+    $$('[data-goto]', el).forEach((a) => a.onclick = () => goStep(+a.dataset.goto));
+    const whenLabel = () => { if (!needAppr) $('#go-l', el).textContent = $('[name=when]:checked', el).value === 'later' ? `Schedule for ${num(cnt)} ${cnt === 1 ? 'recipient' : 'recipients'}` : `Send to ${num(cnt)} ${cnt === 1 ? 'recipient' : 'recipients'}`; };
+    $('#when-pick', el).onclick = (e) => { const d = picks[+e.target.closest('[data-p]')?.dataset.p]?.[1]; if (!d) return; $('[name=when][value=later]', el).checked = true; $('#when-at', el).disabled = false; $('#when-at', el).value = localIso(d); $$('#when-pick .chip', el).forEach((x) => x.classList.toggle('on', x === e.target.closest('[data-p]'))); whenLabel(); };
     const drawApproval = (info) => {
       const box = $('#appr', el);
       const st = info.state, last = info.rounds[0], who = esc(info.client || 'your client');
       const local = /localhost|127\.0\.0\.1/.test(info.link);
-      const chips = { pending: ['wait', `⏳ Waiting for ${who} to review`], approved: ['good', `✅ Approved by ${esc(last?.reviewer)} · ${dt(last?.decided_at)}`], changes: ['warn', `✎ Changes requested by ${esc(last?.reviewer)} · ${dt(last?.decided_at)}`], stale: ['warn', '⚠ Edited after approval — it needs approval again'] };
+      const chips = { pending: ['wait', 'clock', `Waiting for ${who} to review`], approved: ['good', 'check', `Approved by ${esc(last?.reviewer)} · ${dt(last?.decided_at)}`], changes: ['warn', 'edit', `Changes requested by ${esc(last?.reviewer)} · ${dt(last?.decided_at)}`], stale: ['warn', 'alert', 'Edited after approval. It needs approval again'] };
       const chip = chips[st] || chips.pending;
       const mail = info.link ? `mailto:?subject=${encodeURIComponent('Please review: ' + (c.subject || c.name))}&body=${encodeURIComponent('Hi,\n\nPlease review this email and approve it, or tell me what you would like changed:\n' + info.link + '\n\nNothing is sent until you approve.\n\nThanks')}` : '';
       if (!info.required) {
         box.innerHTML = `<h2>Client approval <span class="badge">optional</span></h2><p>Want ${who} to sign off first? Send them a private link to see this exact email. <b>It cannot be sent until they approve</b>, and if you change anything afterwards they will need to approve again.</p>
-          <div class="row"><button class="primary" id="ap-req">Send for ${who}’s approval</button></div>`;
+          <div class="row"><button type="button" class="primary" id="ap-req">Send for ${who}’s approval</button></div>`;
       } else {
-        box.innerHTML = `<h2>Client approval</h2><div class="ap-chip ${chip[0]}">${chip[1]}</div>
+        box.innerHTML = `<h2>Client approval</h2><div class="ap-chip ${chip[0]}">${icon(chip[1], 14)} ${chip[2]}</div>
           ${last?.comment ? `<blockquote class="ap-q">“${esc(last.comment)}”</blockquote>` : ''}
           ${st === 'changes' ? '<p class="hint">Make the changes in step 2, then send it for approval again.</p>' : ''}
           ${st === 'stale' ? '<p class="hint">Send it for approval again, or put your change back to restore the approval.</p>' : ''}
           ${st === 'approved' ? '<p class="hint">If you edit the email, the subject, the audience or the sender after this, the approval is withdrawn and they will need to approve again.</p>' : ''}
-          <div class="field"><label>Private review link <span class="hint">(send this to ${who})</span></label><div class="row"><input id="ap-url" readonly value="${esc(info.link)}" style="flex:1;min-width:220px"><button class="primary" id="ap-copy">Copy</button><a class="btn" href="${esc(info.link)}" target="_blank" rel="noopener">Open as client</a><a class="btn" href="${esc(mail)}">✉ Email it</a></div></div>
-          ${local ? '<p class="hint" style="color:var(--warn)">⚠ This link only works on this computer for now. Once MailPilot is online at a public address (Settings → General → Compliance & tracking → Public web address), your client can open it.</p>' : ''}
-          <div class="row">${['changes', 'stale'].includes(st) ? '<button class="primary" id="ap-req">Send for approval again</button>' : ''}${st !== 'approved' ? '<button id="ap-manual">Mark as approved (outside MailPilot)</button>' : ''}<button id="ap-renew">New link</button><button class="danger" id="ap-off">Stop requiring approval</button></div>
-          ${info.rounds.length > 1 ? `<details style="margin-top:12px"><summary class="hint">History (${info.rounds.length} rounds)</summary><ul class="ap-hist">${info.rounds.map((r) => `<li><b>Round ${r.round}</b> · ${r.status === 'approved' ? '✅ approved' : r.status === 'changes' ? '✎ changes requested' : '⏳ waiting'}${r.decided_at ? ` by ${esc(r.reviewer)} · ${dt(r.decided_at)}` : ` · sent ${dt(r.requested_at)}`}${r.comment ? `<div class="hint">${esc(r.comment)}</div>` : ''}</li>`).join('')}</ul></details>` : ''}`;
+          <div class="field"><label>Private review link <span class="hint">(send this to ${who})</span></label><div class="row"><input id="ap-url" readonly value="${esc(info.link)}" style="flex:1;min-width:220px"><button type="button" class="primary" id="ap-copy">Copy</button><a class="btn" href="${esc(info.link)}" target="_blank" rel="noopener">${icon('external', 14)} Open as client</a><a class="btn" href="${esc(mail)}">${icon('mail', 14)} Email it</a></div></div>
+          ${local ? '<p class="hint cw-warn">This link only works on this computer for now. Once MailPilot is online at a public address (Settings → General → Compliance & tracking → Public web address), your client can open it.</p>' : ''}
+          <div class="row">${['changes', 'stale'].includes(st) ? '<button type="button" class="primary" id="ap-req">Send for approval again</button>' : ''}${st !== 'approved' ? '<button type="button" id="ap-manual">Mark as approved (outside MailPilot)</button>' : ''}<button type="button" id="ap-renew">New link</button><button type="button" class="danger" id="ap-off">Stop requiring approval</button></div>
+          ${info.rounds.length > 1 ? `<details style="margin-top:12px"><summary class="hint">History (${info.rounds.length} rounds)</summary><ul class="ap-hist">${info.rounds.map((r) => `<li><b>Round ${r.round}</b> · ${r.status === 'approved' ? 'approved' : r.status === 'changes' ? 'changes requested' : 'waiting'}${r.decided_at ? ` by ${esc(r.reviewer)} · ${dt(r.decided_at)}` : ` · sent ${dt(r.requested_at)}`}${r.comment ? `<div class="hint">${esc(r.comment)}</div>` : ''}</li>`).join('')}</ul></details>` : ''}`;
       }
       const again = () => stepSend(el);
-      $('#ap-req', box)?.addEventListener('click', guard(async () => { await save(); await api(`/campaigns/${cid}/approval`, 'POST', { action: 'request' }); toast('Ready — copy the link and send it to your client'); again(); }));
+      $('#ap-req', box)?.addEventListener('click', guard(async () => { await save(); await api(`/campaigns/${cid}/approval`, 'POST', { action: 'request' }); toast('Ready. Copy the link and send it to your client'); again(); }));
       $('#ap-copy', box)?.addEventListener('click', () => { navigator.clipboard?.writeText(info.link); toast('Link copied'); });
       $('#ap-manual', box)?.addEventListener('click', guard(async () => { const n = prompt('Optional note for your records, e.g. “Approved by phone on 12 Nov”:', ''); if (n === null) return; await save(); await api(`/campaigns/${cid}/approval`, 'POST', { action: 'manual', note: n }); again(); }));
       $('#ap-renew', box)?.addEventListener('click', guard(async () => { if (confirm('The old link will stop working. Make a new one?')) { await api(`/campaigns/${cid}/approval`, 'POST', { action: 'renew' }); again(); } }));
@@ -775,25 +923,25 @@ views.campaign = async (a, b) => {
     const drawExtras = async () => {
       const box = $('#extras', el), files = cid ? await api(`/attachments?scope=campaign&owner_id=${cid}`).catch(() => []) : [];
       const slug = (v) => String(v || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-      box.innerHTML = `<div class="two"><div><h2>Attachments</h2>
-        ${files.map((f) => `<div class="row between attrow"><span>📎 ${esc(f.name)} <span class="hint">${fileKb(f.size)}</span></span><span><a class="btn small" href="/api/attachments/${f.id}/download?ws=${WS}" title="Download">⬇</a> <button class="small ghost danger" data-fdel="${f.id}" title="Remove">✕</button></span></div>`).join('') || '<p class="hint">No files attached. You can attach a PDF, a price list…</p>'}
-        <input type="file" id="ex-file" multiple style="margin-top:8px"><div class="hint" id="ex-msg">Up to 10 MB per file, 20 MB in total. Programs (.exe, .js…) cannot be attached.${files.length ? ' <b>Heads up:</b> emails with attachments are filtered more often, so for a big list it is better to link to the file.' : ''}</div></div>
-        <div><h2>Tag my links for website analytics</h2><label><input type="checkbox" id="ut-on" ${c.utm_on ? 'checked' : ''}> <b>Add UTM tags to every link</b></label>
+      box.innerHTML = `<h2>Attachments</h2>
+        ${files.map((f) => `<div class="row between attrow"><span>${esc(f.name)} <span class="hint">${fileKb(f.size)}</span></span><span><a class="btn small ghost icon" href="/api/attachments/${f.id}/download?ws=${WS}" title="Download" aria-label="Download ${esc(f.name)}">${icon('download', 14)}</a> <button type="button" class="small ghost icon danger" data-fdel="${f.id}" title="Remove" aria-label="Remove ${esc(f.name)}">${icon('x', 14)}</button></span></div>`).join('') || '<p class="hint">No files attached. You can attach a PDF, a price list…</p>'}
+        <input type="file" id="ex-file" multiple aria-label="Attach files"><div class="hint" id="ex-msg">Up to 10 MB per file, 20 MB in total. Programs (.exe, .js…) cannot be attached.${files.length ? ' <b>Heads up:</b> emails with attachments are filtered more often, so for a big list it is better to link to the file.' : ''}</div>
+        <hr><h2>Tag my links for website analytics</h2><label class="cw-opt"><input type="checkbox" id="ut-on" ${c.utm_on ? 'checked' : ''}> <span><b>Add UTM tags to every link</b></span></label>
           <div id="ut-f" style="${c.utm_on ? '' : 'display:none'}"><div class="three"><div class="field"><label>Source</label><input id="ut-s" value="${esc(c.utm_source)}" placeholder="newsletter"></div><div class="field"><label>Medium</label><input id="ut-m" value="${esc(c.utm_medium)}" placeholder="email"></div><div class="field"><label>Campaign</label><input id="ut-c" value="${esc(c.utm_campaign)}" placeholder="${esc(slug(c.name) || 'campaign-name')}"></div></div></div>
-          <div class="hint">Your client’s Google Analytics then shows which visitors came from this email. Links that already have tags are left alone, and the unsubscribe link is never changed.</div></div></div>`;
+          <div class="hint">Your client’s Google Analytics then shows which visitors came from this email. Links that already have tags are left alone, and the unsubscribe link is never changed.</div>`;
       $$('[data-fdel]', box).forEach((b) => b.onclick = guard(async () => { await api('/attachments/' + b.dataset.fdel, 'DELETE'); stepSend(el); }));
       $('#ex-file', box).onchange = guard(async (e) => {
         const msg = $('#ex-msg', box); msg.textContent = 'Uploading…';
         await save();
         try { for (const f of [...e.target.files]) await api('/attachments', 'POST', { scope: 'campaign', owner_id: cid, name: f.name, type: f.type, data: await readFile(f) }); stepSend(el); }
-        catch (err) { msg.innerHTML = `<b style="color:var(--err)">${esc(err.message)}</b>`; e.target.value = ''; }
+        catch (err) { msg.innerHTML = `<b class="cw-bad">${esc(err.message)}</b>`; e.target.value = ''; }
       });
       $('#ut-on', box).onchange = (e) => { c.utm_on = +e.target.checked; $('#ut-f', box).style.display = e.target.checked ? '' : 'none'; };
       for (const [id, k] of [['ut-s', 'utm_source'], ['ut-m', 'utm_medium'], ['ut-c', 'utm_campaign']]) $('#' + id, box).oninput = (e) => { c[k] = e.target.value; };
     };
     const drawReplies = () => {
       const box = $('#replies', el);
-      const paint = () => { box.innerHTML = `<h2>Replies</h2><p class="hint" style="margin-top:-6px">When someone presses “Reply” on this email…</p>${replyBox(c.reply_mode, c.reply_to, 'rp')}`; wire(); };
+      const paint = () => { box.innerHTML = `<h2>Replies</h2><p class="hint">When someone presses “Reply” on this email…</p>${replyBox(c.reply_mode, c.reply_to, 'rp')}`; wire(); };
       const wire = () => {
         $$('input[name="rp"]', box).forEach((r) => r.onchange = () => { c.reply_mode = r.value; c.reply_to = ''; paint(); });
         $('#rp-to', box).oninput = (e) => { c.reply_to = e.target.value; };
@@ -809,23 +957,24 @@ views.campaign = async (a, b) => {
       box.textContent = 'Checking your pictures…';
       const r = await api('/images/check', 'POST', { html: c.html });
       if (!r.count) { box.innerHTML = 'No pictures in this email.'; return; }
-      const row = (l, m, extra = '') => `<div>${l === 'error' ? '❌' : l === 'warn' ? '⚠️' : '✅'} ${extra}${esc(m)}</div>`;
-      const bad = r.items.filter((i) => i.level !== 'ok');
-      box.innerHTML = `<b>${r.ok ? (r.warn ? '⚠️' : '✅') : '❌'} ${r.count} picture${r.count === 1 ? '' : 's'}: ${r.ok ? (r.warn ? 'will show, with tips below' : 'all should show for your readers') : r.bad + ' will probably show as broken'}</b>`
-        + r.global.map((g) => row(g.level, g.msg)).join('') + bad.map((i) => row(i.level, i.msg, `<code>${esc(i.src)}</code><br>`)).join('')
-        + (r.fixable ? `<div class="row" style="margin-top:6px"><button class="small primary" id="im-fix">Fix automatically (${r.fixable})</button><span class="hint">Copies the pictures onto your server so they load the same everywhere.</span></div>` : '')
-        + '<div class="hint" style="margin-top:6px">Some mail apps hide pictures until the reader taps “show images”. That is the reader’s setting, which no sender can change. Alt text and a clear first line cover that case.</div>';
+      const lv = (l) => mark(l === 'error' ? 'err' : l === 'warn' ? 'warn' : 'ok');
+      const line = (l, m, extra = '') => `<div class="cw-line">${lv(l)}<div>${extra}${esc(m)}</div></div>`;
+      const bad_ = r.items.filter((i) => i.level !== 'ok');
+      box.innerHTML = `<div class="cw-line">${lv(r.ok ? (r.warn ? 'warn' : 'ok') : 'error')}<b>${r.count} picture${r.count === 1 ? '' : 's'}: ${r.ok ? (r.warn ? 'will show, with tips below' : 'all should show for your readers') : r.bad + ' will probably show as broken'}</b></div>`
+        + r.global.map((g) => line(g.level, g.msg)).join('') + bad_.map((i) => line(i.level, i.msg, `<code>${esc(i.src)}</code><br>`)).join('')
+        + (r.fixable ? `<div class="row"><button type="button" class="small primary" id="im-fix">Fix automatically (${r.fixable})</button><span class="hint">Copies the pictures onto your server so they load the same everywhere.</span></div>` : '')
+        + '<div class="hint">Some mail apps hide pictures until the reader taps “show images”. That is the reader’s setting, which no sender can change. Alt text and a clear first line cover that case.</div>';
       $('#im-fix', box)?.addEventListener('click', guard(async () => {
         const f = await api('/images/fix', 'POST', { html: c.html }); c.html = f.html; await save();
         toast(`${f.fixed} picture${f.fixed === 1 ? '' : 's'} fixed` + (f.failed.length ? `, ${f.failed.length} could not be` : '')); await imgCheck();
       }));
     };
     $('#im', el)?.addEventListener('click', guard(imgCheck));
-    if (c.mode === 'html' && /<img/i.test(c.html || '')) imgCheck().catch(() => { $('#im-res', el).textContent = ''; });
+    if (c.mode === 'html' && /<img/i.test(c.html || '')) imgCheck().catch(() => { $('#im-res', el).textContent = ''; });
     $('#lk', el).onclick = guard(async () => {
       await save(); $('#lk-res', el).textContent = 'Checking…';
       const r = await api(`/campaigns/${cid}/check-links`, 'POST');
-      $('#lk-res', el).innerHTML = r.results.length ? r.results.map((x) => { const bad = x.results.filter((y) => y.status === 'listed'); return `${bad.length ? '❌' : '✅'} <b>${esc(x.value)}</b> ${bad.length ? 'is listed on ' + bad.map((y) => esc(y.list)).join(', ') + ' — remove or replace this link' : 'is not listed'}`; }).join('<br>') : 'No external links to check.';
+      $('#lk-res', el).innerHTML = r.results.length ? r.results.map((x) => { const bad_ = x.results.filter((y) => y.status === 'listed'); return `<div class="cw-line">${mark(bad_.length ? 'err' : 'ok')}<div><b>${esc(x.value)}</b> ${bad_.length ? 'is listed on ' + bad_.map((y) => esc(y.list)).join(', ') + '. Remove or replace this link' : 'is not listed'}</div></div>`; }).join('') : 'No external links to check.';
     });
     $('#ab-auto', el)?.addEventListener('change', (e) => { c.ab_auto = +e.target.checked; $('#ab-opts', el).style.display = e.target.checked ? '' : 'none'; });
     $('#ab-pct', el)?.addEventListener('change', (e) => c.ab_pct = +e.target.value);
@@ -837,11 +986,11 @@ views.campaign = async (a, b) => {
     if (c.send_optimized) $('#opt', el).onchange({ target: $('#opt', el) });
     $('#t-o', el).onchange = (e) => c.track_opens = +e.target.checked;
     $('#t-c', el).onchange = (e) => c.track_clicks = +e.target.checked;
-    $$('[name=when]', el).forEach((r) => r.onchange = () => { $('#when-at', el).disabled = r.value !== 'later' || !r.checked; });
+    $$('[name=when]', el).forEach((r) => r.onchange = () => { $('#when-at', el).disabled = r.value !== 'later' || !r.checked; whenLabel(); });
     $('#back', el).onclick = () => { step = 2; render(); };
     if (cid) api(`/campaigns/${cid}/coach`).then((r) => {
       const box = $('#smart', el); if (!box || !r.tips.length) return;
-      box.innerHTML = `<div class="card"><h2 style="margin-bottom:6px">💡 Before you send</h2><ul class="check-list" style="list-style:none;padding:0;margin:0">${r.tips.map((x) => `<li>${x.level === 'warn' ? '⚠️' : '💡'} ${esc(x.text)}<div class="hint" style="margin-left:22px">${esc(x.fix)}</div></li>`).join('')}</ul><div class="hint" style="margin-top:6px">Advice from your own sending history. You decide: none of this stops you from sending.</div></div>`;
+      box.innerHTML = `<section class="cw-panel"><h2>Before you send</h2><ul class="cw-checks">${r.tips.map((x) => `<li><span class="cw-mark ${x.level === 'warn' ? 'warn' : 'tip'}">${icon(x.level === 'warn' ? 'alert' : 'info', 14)}</span><div>${esc(x.text)}<div class="hint">${esc(x.fix)}</div></div></li>`).join('')}</ul><div class="hint">Advice from your own sending history. You decide: none of this stops you from sending.</div></section>`;
     }).catch(() => {});
     $('#test', el).onclick = guard(async () => { store.set('testTo', $('#test-to', el).value); await save(); const r = await api('/send-test', 'POST', { campaign_id: cid, account_id: c.account_id, to: $('#test-to', el).value, show_header: c.show_header ?? undefined, show_footer: c.show_footer ?? undefined, mode: c.mode, subject: c.subject, subject_b: c.subject_b, preheader: c.preheader, html: c.html, text: c.text, from_addr: c.from_addr, headers: c.headers }); toast(`Test sent to ${r.sent} address(es)`); });
     $('#go', el).onclick = guard(async () => {
@@ -860,7 +1009,7 @@ views.campaign = async (a, b) => {
 // ---- per-campaign actions shared by the list, the report and the editor
 async function dupCampaign(id) {
   const r = await api(`/campaigns/${id}/duplicate`, 'POST');
-  toast('Copy created — it is a draft you can edit'); go('#/campaign/edit/' + r.id);
+  toast('Copy created. It is a draft you can edit'); go('#/campaign/edit/' + r.id);
 }
 async function campToTemplate(c) {
   const name = await ask({ title: 'Save as template', label: 'Template name', value: c.name || c.subject || '', ok: 'Save template', max: 80, help: 'Keeps the subject, preview text and the whole email, ready to reuse for any client. Find it under Templates › My templates.' });
@@ -873,10 +1022,10 @@ async function delCampaign(id, name, after) {
   await api('/campaigns/' + id, 'DELETE'); toast('Campaign deleted'); after ? after() : route();
 }
 function lockedEditModal(c) {
-  const m = modal(`<h2>${esc(c.name)}</h2><p>This campaign has already been ${['sending', 'paused'].includes(c.status) ? 'started' : 'sent'}, so its content is locked — changing it afterwards would make the report misleading.</p>
+  const m = modal(`<h2>${esc(c.name)}</h2><p>This campaign has already been ${['sending', 'paused'].includes(c.status) ? 'started' : 'sent'}, so its content is locked. Changing it afterwards would make the report misleading.</p>
     <div class="field"><label>Rename it</label><div class="row"><input id="rn" value="${esc(c.name)}" style="flex:1"><button class="primary" id="rn-go">Save name</button></div></div>
     <p class="hint">Want to change the email? Make an editable copy and send that instead.</p>
-    <div class="row"><button id="ed-copy">⧉ Make an editable copy</button><button id="ed-x">Close</button></div>`);
+    <div class="row"><button id="ed-copy">${icon('copy')} Make an editable copy</button><button id="ed-x">Close</button></div>`);
   $('#ed-x', m.el).onclick = m.close;
   $('#rn-go', m.el).onclick = guard(async () => { await api(`/campaigns/${c.id}/rename`, 'POST', { name: $('#rn', m.el).value }); m.close(); toast('Renamed'); route(); });
   $('#ed-copy', m.el).onclick = guard(async () => { m.close(); await dupCampaign(c.id); });
@@ -884,13 +1033,13 @@ function lockedEditModal(c) {
 
 function campaignHeader(c, tab) {
   const live = ['sending', 'paused', 'scheduled'].includes(c.status);
-  return `<div class="row between"><div><h1>${esc(c.name)}</h1><p class="sub">${esc(c.subject)} · <span class="badge ${c.status}">${c.status}</span> ${c.scheduled_at && c.status === 'scheduled' ? 'for ' + dt(c.scheduled_at) : ''}</p></div>
-    <div class="row">${c.status === 'sending' ? '<button id="r-pause">⏸ Pause</button>' : ''}${c.status === 'paused' ? '<button class="primary" id="r-resume">▶ Resume</button>' : ''}${live ? '<button class="danger" id="r-cancel">Cancel</button>' : ''}
-      <button id="r-edit">✏️ Edit</button><button id="r-dup">⧉ Duplicate</button>
-      <select id="r-more" style="width:auto"><option value="">More actions…</option><option value="template">💾 Save as template</option><option value="export">⬇ Export recipients (CSV)</option><option value="fu:non-openers">📤 Resend to non-openers</option><option value="fu:non-clickers">📤 Resend to non-clickers</option><option value="fu:openers-no-click">📤 Resend to openers who did not click</option></select>
-      <button class="danger" id="r-del">🗑 Delete</button></div></div>
-    <div class="steps"><button data-tab="overview" class="${tab === 'overview' ? 'on' : ''}">Overview</button><button data-tab="analysis" class="${tab === 'analysis' ? 'on' : ''}">📊 Analysis</button></div>`;
+  return `<div class="page-head cr-head"><div class="cr-title"><h1>${esc(c.name)}</h1><p class="sub"><span class="badge ${esc(c.status)}">${esc(c.status)}</span> <span>${esc(c.subject)}</span>${c.scheduled_at && c.status === 'scheduled' ? ` <span>for ${dt(c.scheduled_at)}</span>` : ''}${c.sent_at ? ` <span>${dt(c.sent_at)}</span>` : ''}</p></div>
+    <div class="row">${c.status === 'sending' ? `<button type="button" id="r-pause">${icon('pause', 14)} Pause</button>` : ''}${c.status === 'paused' ? `<button type="button" class="primary" id="r-resume">${icon('play', 14)} Resume</button>` : ''}${live ? '<button type="button" class="danger" id="r-cancel">Cancel sending</button>' : ''}
+      <button type="button" id="r-edit">${icon('edit', 14)} Edit</button><button type="button" id="r-dup">${icon('copy', 14)} Duplicate</button>
+      <button type="button" id="r-more" class="icon" aria-haspopup="menu" aria-label="More actions" title="More actions">${icon('more')}</button></div></div>
+    <div class="tabs" role="tablist"><button type="button" role="tab" class="tab ${tab === 'overview' ? 'on' : ''}" aria-selected="${tab === 'overview'}" data-tab="overview">Overview</button><button type="button" role="tab" class="tab ${tab === 'analysis' ? 'on' : ''}" aria-selected="${tab === 'analysis'}" data-tab="analysis">Analysis</button></div>`;
 }
+const campaignMenu = createMenu();
 function bindCampaignActions(c) {
   const id = c.id;
   const post = (path) => guard(async () => { await api(`/campaigns/${id}/${path}`, 'POST'); route(); });
@@ -899,14 +1048,19 @@ function bindCampaignActions(c) {
   $('#r-cancel')?.addEventListener('click', guard(async () => { if (confirm('Cancel? Emails not yet sent will be skipped.')) { await api(`/campaigns/${id}/cancel`, 'POST'); route(); } }));
   $('#r-edit').onclick = () => (['draft', 'scheduled'].includes(c.status) ? go('#/campaign/edit/' + id) : lockedEditModal(c));
   $('#r-dup').onclick = guard(() => dupCampaign(id));
-  $('#r-del').onclick = guard(() => delCampaign(id, c.name, () => go('#/campaigns')));
-  $$('.steps [data-tab]').forEach((b) => b.onclick = () => go(b.dataset.tab === 'analysis' ? `#/campaign/${id}/analysis` : `#/campaign/${id}`));
-  $('#r-more').onchange = guard(async (e) => {
-    const v = e.target.value; e.target.value = '';
-    if (v === 'export') location.href = `/api/campaigns/${id}/export?ws=${WS}`;
-    else if (v === 'template') await campToTemplate(c);
-    else if (v.startsWith('fu:')) { const r = await api(`/campaigns/${id}/follow-up`, 'POST', { kind: v.slice(3) }); toast(`Draft created for ${r.count} contacts`); go('#/campaign/edit/' + r.id); }
-  });
+  $$('#main [data-tab]').forEach((b) => b.onclick = () => go(b.dataset.tab === 'analysis' ? `#/campaign/${id}/analysis` : `#/campaign/${id}`));
+  const follow = (kind) => guard(async () => { const r = await api(`/campaigns/${id}/follow-up`, 'POST', { kind }); toast(`Draft created for ${r.count} contacts`); go('#/campaign/edit/' + r.id); });
+  $('#r-more').onclick = (e) => {
+    e.stopPropagation();
+    campaignMenu(e.currentTarget, [
+      [`${icon('templates')} Save as template`, guard(() => campToTemplate(c))],
+      [`${icon('download')} Export recipients (CSV)`, () => { location.href = `/api/campaigns/${id}/export?ws=${WS}`; }],
+      [`${icon('send')} Resend to non-openers`, follow('non-openers')],
+      [`${icon('send')} Resend to non-clickers`, follow('non-clickers')],
+      [`${icon('send')} Resend to openers who did not click`, follow('openers-no-click')],
+      [`${icon('trash')} Delete…`, guard(() => delCampaign(id, c.name, () => go('#/campaigns'))), true],
+    ]);
+  };
 }
 
 // ---- Analysis tab
@@ -925,7 +1079,7 @@ function timelineSvg(tl, bucket) {
     <line x1="${pad}" x2="${w}" y1="${h}" y2="${h}" stroke="var(--line)"/><text x="0" y="10" font-size="10" fill="var(--muted)">${max}</text>
     ${tl.map((b, k) => { const x = pad + k * bw, o = Math.round((b.opens / max) * h), c = Math.round((b.clicks / max) * h), half = Math.max(1, (bw - 2) / 2);
       return `<g><title>${esc(lab(b.t))}: ${b.opens} opened, ${b.clicks} clicked</title><rect x="${x + 1}" y="${h - o}" width="${half}" height="${o}" fill="var(--brand)" rx="1"/><rect x="${x + 1 + half}" y="${h - c}" width="${half}" height="${c}" fill="var(--ok)" rx="1"/>${k % every === 0 ? `<text x="${x + bw / 2}" y="${h + 14}" text-anchor="middle" font-size="10" fill="var(--muted)">${esc(lab(b.t))}</text>` : ''}</g>`; }).join('')}</svg>
-    <div class="hint"><span style="color:var(--brand)">■</span> People who opened &nbsp; <span style="color:var(--ok)">■</span> People who clicked &nbsp;(first open / first click per person, per ${bucket})</div>`;
+    <div class="cr-legend"><span><i style="background:var(--brand)"></i>People who opened</span><span><i style="background:var(--ok)"></i>People who clicked</span><span class="hint">First open and first click per person, per ${bucket}</span></div>`;
 }
 
 async function analysisView(id, quiet) {
@@ -933,22 +1087,21 @@ async function analysisView(id, quiet) {
   const [c, a] = await Promise.all([api('/campaigns/' + id), api(`/campaigns/${id}/analytics`)]);
   if (my !== navToken || location.hash !== `#/campaign/${id}/analysis`) return null;
   const s = a.stats, r = a.rate;
-  const bar = (label, v, base, color) => `<div style="margin:8px 0"><div class="row between"><span>${label}</span><b>${v}${base ? ` <span class="hint">(${fmtPct(base ? v / base : 0)})</span>` : ''}</b></div><div class="progress"><i style="width:${base ? Math.min(100, (v / base) * 100) : 0}%;background:${color}"></i></div></div>`;
-  const hourItems = a.hours.map((v, h) => ({ v, label: String(h), tip: `${String(h).padStart(2, '0')}:00 — ${v} first opens` }));
+  const kpi = (label, v, small) => `<div class="kpi"><span>${label}</span><b>${v}</b><small>${small}</small></div>`;
+  const bar = (label, v, base, color) => `<div class="cr-funnel"><span>${label}</span><div class="progress"><i style="width:${base ? Math.min(100, (v / base) * 100) : 0}%;background:${color}"></i></div><b>${v}</b><span class="hint">${base ? fmtPct(v / base) : ''}</span></div>`;
+  const hourItems = a.hours.map((v, h) => ({ v, label: String(h), tip: `${String(h).padStart(2, '0')}:00, ${v} first opens` }));
+  const table = (head, rows) => `<div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div>`;
   main.innerHTML = `${campaignHeader(c, 'analysis')}
-    <div class="grid" style="margin-bottom:16px">
-      <div class="stat"><b>${s.sent}</b><span>Delivered</span></div><div class="stat"><b>${fmtPct(r.open)}</b><span>Open rate (${s.opens})</span></div>
-      <div class="stat"><b>${fmtPct(r.click)}</b><span>Click rate (${s.clicks})</span></div><div class="stat"><b>${fmtPct(r.ctor)}</b><span>Click-to-open rate</span></div>
-      <div class="stat"><b>${fmtPct(r.unsub)}</b><span>Unsubscribed (${s.unsubs})</span></div><div class="stat"><b>${fmtPct(r.bounce)}</b><span>Bounced (${s.bounced})</span></div></div>
-    <div class="card"><h2>What this tells you</h2><ul style="margin:0;padding-left:20px">${a.insights.map((t) => `<li style="margin:4px 0">${esc(t)}</li>`).join('')}</ul>
-      ${s.sent && s.opens < s.sent ? `<p style="margin:12px 0 0"><button class="small" id="an-fu">📤 Resend to the ${s.sent - s.opens} non-openers</button></p>` : ''}</div>
-    <div class="card"><h2>Funnel</h2>${bar('Delivered', s.sent, s.sent, 'var(--muted)')}${bar('Opened', s.opens, s.sent, 'var(--brand)')}${bar('Clicked', s.clicks, s.sent, 'var(--ok)')}${bar('Unsubscribed', s.unsubs, s.sent, 'var(--err)')}</div>
-    ${a.timeline.length ? `<div class="card"><h2>Opens and clicks over time</h2>${timelineSvg(a.timeline, a.bucket)}</div>
-    <div class="card"><h2>When people open (time of day)</h2>${barsSvg(hourItems, { label: 'First opens by hour of day', labelEvery: 3 })}<div class="hint">Your computer's time zone.${a.medianMin !== null ? ` Median time to first open: ${a.medianMin < 60 ? Math.max(1, Math.round(a.medianMin)) + ' min' : (a.medianMin / 60).toFixed(1) + ' h'}.` : ''} Apple Mail can pre-load images, which makes some opens look instant.</div></div>` : '<div class="card empty">No opens or clicks recorded yet.</div>'}
-    ${a.domains.length ? `<div class="card"><h2>By email provider</h2><table><tr><th>Domain</th><th>Delivered</th><th>Open rate</th><th>Click rate</th><th>Bounced</th></tr>${a.domains.map((d) => `<tr><td>${esc(d.domain)}</td><td>${d.sent}</td><td>${fmtPct(d.sent ? d.opened / d.sent : 0)}</td><td>${fmtPct(d.sent ? d.clicked / d.sent : 0)}</td><td>${d.bounced}</td></tr>`).join('')}</table></div>` : ''}
-    <div class="two">${a.links.length ? `<div class="card"><h2>Top links</h2><table><tr><th>Link</th><th>People</th></tr>${a.links.map((l) => `<tr><td style="word-break:break-all">${esc(l.url)}</td><td>${l.unique_clicks}</td></tr>`).join('')}</table></div>` : '<div></div>'}
-    ${a.engaged.length ? `<div class="card"><h2>Most engaged</h2><table><tr><th>Email</th><th>Opens</th><th>Clicks</th></tr>${a.engaged.map((e) => `<tr><td>${esc(e.email)}</td><td>${e.opens}</td><td>${e.clicks}</td></tr>`).join('')}</table></div>` : '<div></div>'}</div>
-    ${a.problems.length ? `<div class="card"><h2>Delivery problems</h2><table><tr><th>Type</th><th>Reason</th><th>Count</th></tr>${a.problems.map((p) => `<tr><td><span class="badge ${p.status}">${p.status}</span></td><td class="hint">${esc(p.reason)}</td><td>${p.n}</td></tr>`).join('')}</table></div>` : ''}`;
+    <div class="kpis">${kpi('Delivered', s.sent, 'emails')}${kpi('Open rate', fmtPct(r.open), `${s.opens} opened`)}${kpi('Click rate', fmtPct(r.click), `${s.clicks} clicked`)}${kpi('Click-to-open', fmtPct(r.ctor), 'of those who opened')}${kpi('Unsubscribed', fmtPct(r.unsub), `${s.unsubs} people`)}${kpi('Bounced', fmtPct(r.bounce), `${s.bounced} emails`)}</div>
+    <div class="cr-two"><section class="card"><h2>What this tells you</h2><ul class="cr-insights">${a.insights.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>
+      ${s.sent && s.opens < s.sent ? `<button type="button" class="small" id="an-fu">${icon('send', 14)} Resend to the ${s.sent - s.opens} non-openers</button>` : ''}</section>
+    <section class="card"><h2>Funnel</h2>${bar('Delivered', s.sent, s.sent, 'var(--faint)')}${bar('Opened', s.opens, s.sent, 'var(--brand)')}${bar('Clicked', s.clicks, s.sent, 'var(--ok)')}${bar('Unsubscribed', s.unsubs, s.sent, 'var(--err)')}</section></div>
+    ${a.timeline.length ? `<div class="cr-two"><section class="card"><h2>Opens and clicks over time</h2>${timelineSvg(a.timeline, a.bucket)}</section>
+    <section class="card"><h2>When people open (time of day)</h2>${barsSvg(hourItems, { label: 'First opens by hour of day', labelEvery: 3 })}<div class="hint">Your computer's time zone.${a.medianMin !== null ? ` Median time to first open: ${a.medianMin < 60 ? Math.max(1, Math.round(a.medianMin)) + ' min' : (a.medianMin / 60).toFixed(1) + ' h'}.` : ''} Apple Mail can pre-load images, which makes some opens look instant.</div></section></div>` : `<div class="card empty">${icon('analytics', 28)}<p>No opens or clicks recorded yet.</p></div>`}
+    ${a.domains.length ? `<h2 class="cr-h">By email provider</h2>${table('<th>Domain</th><th>Delivered</th><th>Open rate</th><th>Click rate</th><th>Bounced</th>', a.domains.map((d) => `<tr><td>${esc(d.domain)}</td><td>${d.sent}</td><td>${fmtPct(d.sent ? d.opened / d.sent : 0)}</td><td>${fmtPct(d.sent ? d.clicked / d.sent : 0)}</td><td>${d.bounced}</td></tr>`).join(''))}` : ''}
+    <div class="cr-two">${a.links.length ? `<div><h2 class="cr-h">Top links</h2>${table('<th>Link</th><th>People</th>', a.links.map((l) => `<tr><td class="cr-url">${esc(l.url)}</td><td>${l.unique_clicks}</td></tr>`).join(''))}</div>` : ''}
+    ${a.engaged.length ? `<div><h2 class="cr-h">Most engaged</h2>${table('<th>Email</th><th>Opens</th><th>Clicks</th>', a.engaged.map((e) => `<tr><td class="cr-url">${esc(e.email)}</td><td>${e.opens}</td><td>${e.clicks}</td></tr>`).join(''))}</div>` : ''}</div>
+    ${a.problems.length ? `<h2 class="cr-h">Delivery problems</h2>${table('<th>Type</th><th>Reason</th><th>Count</th>', a.problems.map((p) => `<tr><td><span class="badge ${esc(p.status)}">${esc(p.status)}</span></td><td class="hint">${esc(p.reason)}</td><td>${p.n}</td></tr>`).join(''))}` : ''}`;
   bindCampaignActions(c);
   $('#an-fu')?.addEventListener('click', guard(async () => { const r = await api(`/campaigns/${id}/follow-up`, 'POST', { kind: 'non-openers' }); toast(`Draft created for ${r.count} contacts`); go('#/campaign/edit/' + r.id); }));
   if (quiet) window.scrollTo(0, y);
@@ -956,20 +1109,43 @@ async function analysisView(id, quiet) {
 }
 
 // Campaign report
+const RECIPIENTS = [['all', 'All', () => true], ['delivered', 'Delivered', (m) => m.status === 'sent'], ['opened', 'Opened', (m) => m.opens > 0], ['unopened', 'Not opened', (m) => m.status === 'sent' && !m.opens],
+  ['clicked', 'Clicked', (m) => m.clicks > 0], ['problems', 'Failed or bounced', (m) => ['failed', 'bounced', 'complaint'].includes(m.status)], ['waiting', 'Waiting', (m) => ['queued', 'held'].includes(m.status)]];
+let reportState = { id: null, filter: 'all', q: '', limit: 100 };   // what you were looking at is kept while the numbers refresh
 async function reportView(id, quiet) {
   const my = navToken, y = window.scrollY;
   const c = await api('/campaigns/' + id);
   const { links, messages } = await api(`/campaigns/${id}/report`);
   if (my !== navToken || location.hash !== '#/campaign/' + id) return null; // user moved to another page: do not draw over it
+  if (quiet && document.activeElement?.id === 'r-q') return c.status;        // never redraw under someone's typing
+  if (reportState.id !== id) reportState = { id, filter: 'all', q: '', limit: 100 };
+  const RS = reportState;
   const s = c.stats, done = s.total - s.queued;
+  const kpi = (label, v, small, f) => (f ? `<button type="button" class="kpi cr-kpi" data-f="${f}" title="Show these people below">` : '<div class="kpi">') + `<span>${label}</span><b>${v}</b><small>${small}</small>` + (f ? '</button>' : '</div>');
+  const table = (head, rows) => `<div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div>`;
   main.innerHTML = `${campaignHeader(c, 'overview')}
-    ${c.ab_auto && c.subject_b ? `<div class="card">🧪 <b>A/B test:</b> ${c.ab_winner ? `Subject <b>${c.ab_winner}</b> won and was sent to everyone else (“${esc(c.ab_winner === 'B' ? c.subject_b : c.subject)}”).` : s.held ? `Testing on a small group. ${s.held} contacts are waiting for the winner${c.ab_decide_at ? ` — decision at ${dt(c.ab_decide_at)}` : ' (the clock starts once the test group has been sent)'}.` : 'Test finished.'}</div>` : ''}
-    ${c.pause_reason && c.pause_reason !== 'override' ? `<div class="card" style="border-color:var(--err)"><b>⚠ ${esc(c.pause_reason)}</b></div>` : ''}
+    ${c.pause_reason && c.pause_reason !== 'override' ? `<div class="card state-error" role="alert">${icon('alert')} <b>${esc(c.pause_reason)}</b></div>` : ''}
+    ${c.ab_auto && c.subject_b ? `<div class="card"><b>A/B test:</b> ${c.ab_winner ? `Subject <b>${esc(c.ab_winner)}</b> won and was sent to everyone else (“${esc(c.ab_winner === 'B' ? c.subject_b : c.subject)}”).` : s.held ? `Testing on a small group. ${s.held} contacts are waiting for the winner${c.ab_decide_at ? `, decision at ${dt(c.ab_decide_at)}` : ' (the clock starts once the test group has been sent)'}.` : 'Test finished.'}</div>` : ''}
     ${['sending', 'paused'].includes(c.status) ? `<div class="card"><div class="row between"><b>${done} of ${s.total} processed</b><span class="hint">${s.queued} waiting</span></div><div class="progress"><i style="width:${s.total ? (done / s.total) * 100 : 0}%"></i></div></div>` : ''}
-    <div class="grid" style="margin-bottom:16px"><div class="stat"><b>${s.sent}</b><span>Delivered to server</span></div><div class="stat"><b>${pct(s.opens, s.sent)}</b><span>Opened (${s.opens})</span></div><div class="stat"><b>${pct(s.clicks, s.sent)}</b><span>Clicked (${s.clicks})</span></div><div class="stat"><b>${s.unsubs}</b><span>Unsubscribed</span></div><div class="stat"><b>${s.failed + s.bounced}</b><span>Failed / bounced${s.complaints ? ` · ${s.complaints} spam complaint(s)` : ''}</span></div></div>
-    ${Object.keys(s.variants).length > 1 ? `<div class="card"><h2>A/B subject test</h2><table><tr><th>Subject</th><th>Sent</th><th>Open rate</th></tr>${['A', 'B'].map((v) => `<tr><td><b>${v}</b> · ${esc(v === 'A' ? c.subject : c.subject_b)}</td><td>${s.variants[v]?.sent || 0}</td><td>${pct(s.variants[v]?.opens, s.variants[v]?.sent)}</td></tr>`).join('')}</table></div>` : ''}
-    ${links.length ? `<div class="card"><h2>Link clicks</h2><table><tr><th>Link</th><th>Clicks</th><th>Unique</th></tr>${links.map((l) => `<tr><td style="word-break:break-all">${esc(l.url)}</td><td>${l.clicks}</td><td>${l.unique_clicks}</td></tr>`).join('')}</table></div>` : ''}
-    <h2>Recipients</h2><table><tr><th>Email</th><th>Status</th><th>Opens</th><th>Clicks</th><th>Note</th></tr>${messages.map((m) => `<tr><td>${esc(m.email)}</td><td><span class="badge ${m.status}">${m.status}</span></td><td>${m.opens}</td><td>${m.clicks}</td><td class="hint">${esc(m.error || '')}</td></tr>`).join('')}</table>`;
+    <div class="kpis">${kpi('Delivered to server', s.sent, `of ${s.total}`, 'delivered')}${kpi('Opened', pct(s.opens, s.sent), `${s.opens} people`, 'opened')}${kpi('Clicked', pct(s.clicks, s.sent), `${s.clicks} people`, 'clicked')}${kpi('Unsubscribed', s.unsubs, pct(s.unsubs, s.sent) + ' of delivered')}${kpi('Failed or bounced', s.failed + s.bounced, s.complaints ? `${s.complaints} spam complaint(s)` : 'emails', 'problems')}</div>
+    <div class="cr-two">${Object.keys(s.variants).length > 1 ? `<div><h2 class="cr-h">A/B subject test</h2>${table('<th>Subject</th><th>Sent</th><th>Open rate</th>', ['A', 'B'].map((v) => `<tr><td><b>${v}</b> · ${esc(v === 'A' ? c.subject : c.subject_b)}</td><td>${s.variants[v]?.sent || 0}</td><td>${pct(s.variants[v]?.opens, s.variants[v]?.sent)}</td></tr>`).join(''))}</div>` : ''}
+    ${links.length ? `<div><h2 class="cr-h">Link clicks</h2>${table('<th>Link</th><th>Clicks</th><th>Unique</th>', links.map((l) => `<tr><td class="cr-url">${esc(l.url)}</td><td>${l.clicks}</td><td>${l.unique_clicks}</td></tr>`).join(''))}</div>` : ''}</div>
+    <div class="cr-rhead" id="r-list"><h2>Recipients</h2><span class="cm-search">${icon('search')}<input type="search" id="r-q" data-nodraft placeholder="Search email" aria-label="Search recipients" value="${esc(RS.q)}"></span></div>
+    <div class="chips cr-filters" id="r-f" role="group" aria-label="Filter recipients"></div><div id="r-t"></div>`;
+  const paint = () => {
+    const q = RS.q.trim().toLowerCase();
+    const found = messages.filter((m) => !q || m.email.toLowerCase().includes(q));
+    const rows = found.filter(RECIPIENTS.find((f) => f[0] === RS.filter)[2]);
+    $('#r-f').innerHTML = RECIPIENTS.map(([k, l, fn]) => { const n = found.filter(fn).length; return k === 'all' || n || k === RS.filter ? `<button type="button" class="chip ${RS.filter === k ? 'on' : ''}" aria-pressed="${RS.filter === k}" data-f="${k}">${l} <small>${n}</small></button>` : ''; }).join('');
+    $('#r-t').innerHTML = rows.length ? table('<th>Email</th><th>Status</th><th>Opens</th><th>Clicks</th><th>Note</th>', rows.slice(0, RS.limit).map((m) => `<tr><td class="cr-url">${esc(m.email)}</td><td><span class="badge ${esc(m.status)}">${esc(m.status)}</span></td><td>${m.opens}</td><td>${m.clicks}</td><td class="hint">${esc(m.error || '')}</td></tr>`).join(''))
+      + `<div class="row between cr-foot"><span class="hint">Showing ${Math.min(RS.limit, rows.length)} of ${rows.length}${messages.length >= 500 ? ' (latest 500 recipients; export for everyone)' : ''}</span>${rows.length > RS.limit ? '<button type="button" class="small" id="r-next">Show more</button>' : ''}</div>`
+      : `<div class="card empty">${icon('search', 24)}<p>${messages.length ? 'Nobody matches this filter.' : 'No recipients yet.'}</p></div>`;
+    $('#r-next')?.addEventListener('click', () => { RS.limit += 200; paint(); });
+  };
+  paint();
+  $('#r-q').oninput = (e) => { RS.q = e.target.value; RS.limit = 100; paint(); };
+  $('#r-f').onclick = (e) => { const b = e.target.closest('[data-f]'); if (!b) return; RS.filter = b.dataset.f; RS.limit = 100; paint(); };
+  $$('.cr-kpi').forEach((b) => b.onclick = () => { RS.filter = b.dataset.f; RS.limit = 100; RS.q = ''; $('#r-q').value = ''; paint(); $('#r-list').scrollIntoView({ block: 'start', behavior: 'smooth' }); });
   bindCampaignActions(c);
   if (quiet) window.scrollTo(0, y);
   return c.status;
@@ -1016,20 +1192,22 @@ async function segmentModal(seg) {
       survey_n: `<select data-k="id">${opt(surveys, r.id, (x) => x.name) || '<option value="">(no surveys yet)</option>'}</select> score <input type="number" min="0" max="10" data-k="n" value="${r.n ?? 9}" style="width:70px">`,
       list: `<select data-k="id" style="width:auto">${opt(cache.lists, r.id, (l) => l.name)}</select>`,
       field: `<input data-k="key" value="${esc(r.key)}" placeholder="field e.g. plan" style="width:120px"> <select data-k="op" style="width:auto">${FIELD_OPS.map(([v, l]) => `<option value="${v}" ${v === (r.op || 'equals') ? 'selected' : ''}>${l}</option>`).join('')}</select> ${['is_empty', 'not_empty'].includes(r.op) ? '' : `<input data-k="value" value="${esc(r.value)}" placeholder="value" style="width:130px">`}`, none: '' }[kind];
-    return `<div class="row" data-p="${path}" style="margin-bottom:8px;flex-wrap:wrap">${notBox(r)}<select data-k="type" style="width:auto;max-width:280px">${Object.entries(RULES).map(([k, v]) => `<option value="${k}" ${k === r.type ? 'selected' : ''}>${v[0]}</option>`).join('')}</select>${input}<button class="small ghost danger" data-x="${path}" title="Remove this rule">✕</button></div>`;
+    return `<div class="row" data-p="${path}" style="margin-bottom:8px;flex-wrap:wrap">${notBox(r)}<select data-k="type" style="width:auto;max-width:280px">${Object.entries(RULES).map(([k, v]) => `<option value="${k}" ${k === r.type ? 'selected' : ''}>${v[0]}</option>`).join('')}</select>${input}<button class="small ghost danger" data-x="${path}" title="Remove this rule" aria-label="Remove this rule">${icon('x', 14)}</button></div>`;
   };
-  const groupHtml = (r, path, depth) => `<div class="card" data-p="${path}" style="margin:0 0 8px;padding:10px 12px;border-left:3px solid var(--accent,#4f7cff)">
-      <div class="row" style="margin-bottom:6px;flex-wrap:wrap">${notBox(r)}<b>Group:</b><select data-k="match" style="width:auto"><option value="all" ${r.match !== 'any' ? 'selected' : ''}>ALL of these are true</option><option value="any" ${r.match === 'any' ? 'selected' : ''}>ANY of these is true</option></select><button class="small ghost danger" data-x="${path}" title="Remove this group and its rules">✕</button></div>
+  const groupHtml = (r, path, depth) => `<div class="card" data-p="${path}" style="margin:0 0 8px;padding:10px 12px;border-left:3px solid var(--brand)">
+      <div class="row" style="margin-bottom:6px;flex-wrap:wrap">${notBox(r)}<b>Group:</b><select data-k="match" style="width:auto"><option value="all" ${r.match !== 'any' ? 'selected' : ''}>ALL of these are true</option><option value="any" ${r.match === 'any' ? 'selected' : ''}>ANY of these is true</option></select><button class="small ghost danger" data-x="${path}" title="Remove this group and its rules" aria-label="Remove this group and its rules">${icon('x', 14)}</button></div>
       <div>${(r.rules || []).map((k, j) => rowHtml(k, path + '.' + j, depth + 1)).join('') || '<div class="hint" style="margin:0 0 6px">Empty: it does not change who is included.</div>'}</div>
-      <button class="small" data-add="${path}">＋ Rule</button> ${depth < MAXD ? `<button class="small" data-addg="${path}">＋ Group</button>` : ''}</div>`;
+      <button class="small" data-add="${path}">${icon('plus', 14)} Rule</button> ${depth < MAXD ? `<button class="small" data-addg="${path}">${icon('plus', 14)} Group</button>` : ''}</div>`;
   const rowHtml = (r, path, depth) => (r.type === 'group' ? groupHtml(r, path, depth) : ruleHtml(r, path));
   const draw = () => {
     m.el.innerHTML = `<h2>${seg ? 'Edit' : 'New'} segment</h2><div class="field"><label>Name</label><input id="sg-name" value="${esc(g.name)}" placeholder="e.g. Engaged this month"></div>
       <div class="field"><label>Include a contact when</label><select id="sg-match" style="width:auto"><option value="all" ${g.match === 'all' ? 'selected' : ''}>ALL of these are true</option><option value="any" ${g.match === 'any' ? 'selected' : ''}>ANY of these is true</option></select></div>
-      <div id="sg-rules">${g.rules.map((r, i) => rowHtml(r, String(i), 1)).join('')}</div><button class="small" data-add="">＋ Add rule</button> <button class="small" data-addg="">＋ Add group</button>
+      <div id="sg-rules">${g.rules.map((r, i) => rowHtml(r, String(i), 1)).join('')}</div><button class="small" data-add="">${icon('plus', 14)} Add rule</button> <button class="small" data-addg="">${icon('plus', 14)} Add group</button>
       <p class="hint" style="margin-top:8px">Use a <b>group</b> to mix ALL and ANY, for example “in Lagos AND (clicked in the last 30 days OR has the tag vip)”. Tick <b>NOT</b> to turn a rule or group upside down.</p>
       <div class="card" style="margin-top:14px" id="sg-count">…</div>
       <div class="row"><button class="primary" id="sg-save">Save segment</button>${seg ? '<button class="danger" id="sg-del">Delete</button>' : ''}<button id="sg-x">Cancel</button></div>`;
+    const NAMES = { type: 'Rule', match: 'Match', id: 'Which one', n: 'Number', days: 'Days', value: 'Value', key: 'Profile detail', op: 'Comparison' };
+    $$('#sg-rules [data-k]:not([type=checkbox])', m.el).forEach((x) => x.setAttribute('aria-label', NAMES[x.dataset.k] || x.dataset.k));
     $('#sg-x', m.el).onclick = m.close;
     $('#sg-name', m.el).oninput = (e) => g.name = e.target.value;
     $('#sg-match', m.el).onchange = (e) => { g.match = e.target.value; count(); };
@@ -1061,17 +1239,39 @@ async function segmentModal(seg) {
 }
 
 function editContact(c) {
-  const m = modal(`<h2>${c ? esc(c.email) : 'Add contact'}</h2>${c && c.country ? `<div class="hint" style="margin:-6px 0 8px">📍 ${esc([c.city, c.region, c.country].filter(Boolean).join(', '))} <span class="hint">(where they last opened an email)</span></div>` : ''}${c && c.origin ? `<div class="hint" style="margin:-6px 0 8px">🔗 Signed up from <b>${esc(c.origin)}</b></div>` : ''}${c && c.consent_at ? `<div class="hint" style="margin:-6px 0 8px">✅ Agreed ${esc(new Date(c.consent_at).toLocaleString())}${c.consent_ip ? ' from ' + esc(c.consent_ip) : ''}${c.confirmed_at ? ' · confirmed ' + esc(new Date(c.confirmed_at).toLocaleString()) : ''}</div>` : ''}${c ? '<div id="k-prof" class="hint" style="margin:-6px 0 12px">Loading…</div>' : ''}<div class="two"><div class="field"><label>First name</label><input id="k-fn" value="${esc(c?.first_name)}"></div><div class="field"><label>Last name</label><input id="k-ln" value="${esc(c?.last_name)}"></div></div>
-    <div class="field"><label>Email</label><input id="k-em" value="${esc(c?.email)}" ${c ? 'disabled' : ''}></div><div class="field"><label>Tags <span class="hint">(comma-separated)</span></label><input id="k-tg" value="${esc(c?.tags)}"></div>
-    <div class="field"><label>Extra fields <span class="hint">(one per line as <code>company=Acme</code> — use as {{company}})</span></label><textarea id="k-fl" rows="3">${esc(Object.entries(c?.fields || {}).map(([k, v]) => `${k}=${v}`).join('\n'))}</textarea></div>
-    <div class="field"><label>Lists</label><div class="chips" id="k-ls">${cache.lists.map((l) => `<span class="chip ${c?.list_ids?.includes(l.id) ? 'on' : ''}" data-id="${l.id}">${esc(l.name)}</span>`).join('') || '<span class="hint">No lists</span>'}</div></div>
-    <div class="field"><label>Mobile number <span class="hint">(for texts, with the country code, like +2348012345678)</span></label><input id="k-ph" value="${esc(c?.phone)}" placeholder="+2348012345678">
-      ${c ? `<div class="row" style="margin-top:6px;gap:16px"><label><input type="checkbox" id="k-sms" ${c.sms_status === 'subscribed' ? 'checked' : ''}> Agreed to SMS</label><label><input type="checkbox" id="k-wa" ${c.wa_status === 'subscribed' ? 'checked' : ''}> Agreed to WhatsApp</label></div><div class="hint">Only tick these when this person told you they want texts. Agreeing to emails does not count.${c.text_consent_at ? ` Recorded ${esc(dt(c.text_consent_at))}${c.text_consent_source ? ' (' + esc(c.text_consent_source) + ')' : ''}.` : ''}</div>` : ''}</div>
-    ${c ? `<div class="field"><label>Notes <span class="hint">(only you see these)</span></label><textarea id="k-nt" rows="3" placeholder="Anything worth remembering about this person…">${esc(c.notes)}</textarea></div>` : ''}
-    ${c ? `<div class="field"><label>Status</label><select id="k-st">${['subscribed', 'unsubscribed', 'bounced'].map((s) => `<option ${c.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></div>` : ''}
-    ${c ? '<div id="k-act"></div>' : ''}
-    <div class="row"><button class="primary" id="k-save">Save</button><button id="k-x">Cancel</button>${c ? '<span class="grow"></span><a class="btn" id="k-exp" href="#">⬇ Their data</a><button class="danger" id="k-del">Delete</button><button class="danger" id="k-erase">Erase…</button>' : ''}</div>`, { wide: !!c });
-  $('#k-ls', m.el).onclick = (e) => e.target.dataset.id && e.target.classList.toggle('on');
+  const fact = (ic, html) => `<div>${icon(ic, 14)}<span>${html}</span></div>`;
+  const name = c ? [c.first_name, c.last_name].filter(Boolean).join(' ') : '';
+  const facts = c ? [
+    c.country ? fact('info', `${esc([c.city, c.region, c.country].filter(Boolean).join(', '))} <span class="hint">(where they last opened an email)</span>`) : '',
+    c.origin ? fact('link', `Signed up from <b>${esc(c.origin)}</b>`) : '',
+    c.consent_at ? fact('check', `Agreed ${esc(new Date(c.consent_at).toLocaleString())}${c.consent_ip ? ' from ' + esc(c.consent_ip) : ''}${c.confirmed_at ? ' · confirmed ' + esc(new Date(c.confirmed_at).toLocaleString()) : ''}`) : '',
+  ].join('') : '';
+  const m = modal(`<h2>${c ? esc(c.email) : 'Add contact'}</h2>
+    ${c ? `<div class="ck-head"><span class="ck-av" aria-hidden="true">${esc((name || c.email).trim().charAt(0).toUpperCase())}</span><div>${name ? `<b>${esc(name)}</b>` : ''}<span class="badge ${esc(c.status)}">${esc(c.status)}</span></div><button type="button" class="ghost icon" id="k-close" aria-label="Close">${icon('x')}</button></div>
+    <div id="k-prof" class="ck-stats">${skeleton(1)}</div>
+    <div class="tabs" role="tablist" id="k-tabs"><button type="button" role="tab" class="tab on" aria-selected="true" data-kt="details">Details</button><button type="button" role="tab" class="tab" aria-selected="false" data-kt="activity">Activity</button></div>
+    <div id="k-p-activity" role="tabpanel" hidden>${facts ? `<div class="ck-facts">${facts}</div>` : ''}<div id="k-act">${skeleton(4)}</div></div>` : ''}
+    <div id="k-p-details"><div class="two"><div class="field"><label for="k-fn">First name</label><input id="k-fn" value="${esc(c?.first_name)}"></div><div class="field"><label for="k-ln">Last name</label><input id="k-ln" value="${esc(c?.last_name)}"></div></div>
+    <div class="field"><label for="k-em">Email</label><input id="k-em" value="${esc(c?.email)}" ${c ? 'disabled' : ''}></div><div class="field"><label for="k-tg">Tags <span class="hint">(comma-separated)</span></label><input id="k-tg" value="${esc(c?.tags)}"></div>
+    <div class="field"><label>Lists</label><div class="chips" id="k-ls">${cache.lists.map((l) => `<button type="button" class="chip ${c?.list_ids?.includes(l.id) ? 'on' : ''}" aria-pressed="${!!c?.list_ids?.includes(l.id)}" data-id="${l.id}">${esc(l.name)}</button>`).join('') || '<span class="hint">No lists</span>'}</div></div>
+    ${c ? `<div class="field"><label for="k-st">Status</label><select id="k-st">${['subscribed', 'unsubscribed', 'bounced'].map((s) => `<option ${c.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></div>` : ''}
+    <div class="field"><label for="k-ph">Mobile number <span class="hint">(for texts, with the country code, like +2348012345678)</span></label><input id="k-ph" value="${esc(c?.phone)}" placeholder="+2348012345678">
+      ${c ? `<div class="row ck-consent"><label><input type="checkbox" id="k-sms" ${c.sms_status === 'subscribed' ? 'checked' : ''}> Agreed to SMS</label><label><input type="checkbox" id="k-wa" ${c.wa_status === 'subscribed' ? 'checked' : ''}> Agreed to WhatsApp</label></div><div class="hint">Only tick these when this person told you they want texts. Agreeing to emails does not count.${c.text_consent_at ? ` Recorded ${esc(dt(c.text_consent_at))}${c.text_consent_source ? ' (' + esc(c.text_consent_source) + ')' : ''}.` : ''}</div>` : ''}</div>
+    <div class="field"><label for="k-fl">Extra fields <span class="hint">(one per line as <code>company=Acme</code>, then use {{company}})</span></label><textarea id="k-fl" rows="3">${esc(Object.entries(c?.fields || {}).map(([k, v]) => `${k}=${v}`).join('\n'))}</textarea></div>
+    ${c ? `<div class="field"><label for="k-nt">Notes <span class="hint">(only you see these)</span></label><textarea id="k-nt" rows="3" placeholder="Anything worth remembering about this person…">${esc(c.notes)}</textarea></div>
+      <div class="row ck-data"><a class="btn small" id="k-exp" href="#">${icon('download', 14)} Their data</a><span class="grow"></span><button type="button" class="small danger" id="k-del">${icon('trash', 14)} Delete</button><button type="button" class="small danger" id="k-erase">Erase…</button></div>` : ''}</div>
+    <div class="ck-foot"><button type="button" class="primary" id="k-save">Save</button><button type="button" id="k-x">Cancel</button></div>`);
+  m.el.parentElement.classList.add('drawer');
+  m.el.classList.add('ck');
+  $('#k-ls', m.el).onclick = (e) => { const b = e.target.closest('[data-id]'); if (b) b.setAttribute('aria-pressed', b.classList.toggle('on')); };
+  if (c) {
+    $('#k-close', m.el).onclick = m.close;
+    $('#k-tabs', m.el).onclick = (e) => {
+      const t = e.target.closest('[data-kt]'); if (!t) return;
+      $$('#k-tabs .tab', m.el).forEach((x) => { x.classList.toggle('on', x === t); x.setAttribute('aria-selected', x === t); });
+      for (const k of ['details', 'activity']) $('#k-p-' + k, m.el).hidden = k !== t.dataset.kt;
+    };
+  }
   $('#k-x', m.el).onclick = m.close;
   $('#k-save', m.el).onclick = guard(async () => {
     const fields = Object.fromEntries($('#k-fl', m.el).value.split('\n').map((l) => l.split(/=(.*)/s).slice(0, 2)).filter(([k, v]) => k?.trim() && v !== undefined).map(([k, v]) => [k.trim().toLowerCase().replace(/\s+/g, '_'), v.trim()]));
@@ -1086,11 +1286,12 @@ function editContact(c) {
   });
   if (c) {
     api(`/contacts/${c.id}/profile`).then((p) => {
-      const when = (t) => (t ? dt(t) : '–'), ico = { sent: '✉️', open: '👀', click: '🖱', unsub: '🚫', complaint: '⚠️', bounced: '↩️', failed: '❌', joined: '➕', queued: '⏳', text: '💬', survey: '📋' };
-      $('#k-prof', m.el).innerHTML = `Engagement score <b>${p.stats.score}</b>/40 · ${p.stats.sent} emails received · ${p.stats.opens} opened and ${p.stats.clicks} clicked (last 90 days) · last opened ${when(p.stats.last_open)}`;
-      $('#k-act', m.el).innerHTML = `${p.automations.length ? `<div class="field"><label>In automations</label>${p.automations.map((a) => `<div class="hint">⚡ ${esc(a.name)} — ${a.status === 'active' ? 'in progress (step ' + (a.step_index + 1) + ')' : esc(a.ended_reason || a.status)}</div>`).join('')}</div>` : ''}
-        <div class="field"><label>Activity</label><div class="timeline">${p.timeline.map((x) => `<div class="tl"><span>${ico[x.kind] || '•'}</span><div>${esc(x.text)}<div class="hint">${when(x.t)}</div></div></div>`).join('') || '<span class="hint">Nothing yet.</span>'}</div></div>`;
-    }).catch(() => { $('#k-prof', m.el).textContent = ''; });
+      const when = (t) => (t ? dt(t) : '–'), ico = { sent: ['send', ''], open: ['eye', 'ok'], click: ['link', 'ok'], unsub: ['x', 'warn'], complaint: ['alert', 'err'], bounced: ['reply', 'err'], failed: ['alert', 'err'], joined: ['plus', ''], queued: ['clock', ''], text: ['texts', ''], survey: ['surveys', ''] };
+      const stat = (v, l) => `<div class="kpi"><span>${l}</span><b>${v}</b></div>`;
+      $('#k-prof', m.el).innerHTML = `<div class="kpis">${stat(`${p.stats.score}<small>/40</small>`, 'Engagement')}${stat(p.stats.sent, 'Received')}${stat(p.stats.opens, 'Opened')}${stat(p.stats.clicks, 'Clicked')}</div><div class="hint">Opens and clicks cover the last 90 days. Last opened ${when(p.stats.last_open)}.</div>`;
+      $('#k-act', m.el).innerHTML = `${p.automations.length ? `<h3>In automations</h3>${p.automations.map((a) => `<div class="hint">${esc(a.name)}: ${a.status === 'active' ? 'in progress (step ' + (a.step_index + 1) + ')' : esc(a.ended_reason || a.status)}</div>`).join('')}` : ''}
+        <h3>Timeline</h3>${p.timeline.length ? `<ol class="ck-tl">${p.timeline.map((x) => { const [g, tone] = ico[x.kind] || ['info', '']; return `<li><span class="ck-dot ${tone}">${icon(g, 12)}</span><div>${esc(x.text)}<div class="hint">${when(x.t)}</div></div></li>`; }).join('')}</ol>` : '<p class="hint">Nothing yet.</p>'}`;
+    }).catch(() => { $('#k-prof', m.el).textContent = ''; $('#k-act', m.el).innerHTML = '<p class="hint">The activity could not be loaded.</p>'; });
     $('#k-exp', m.el).onclick = (e) => { e.preventDefault(); location.href = `/api/contacts/${c.id}/export?ws=${WS}`; };
     $('#k-erase', m.el).onclick = guard(async () => {
       if (!confirm(`Erase ${c.email} permanently?\n\nThis removes the contact and ALL their history (emails received, opens, clicks). It cannot be undone.\n\nTheir address stays on your do-not-email list so they cannot be added back by accident.`)) return;
@@ -1110,8 +1311,8 @@ const IMPORT_HELP = {
 };
 function importModal() {
   const m = modal(`<h2>Import contacts</h2><p class="sub">Paste emails (one per line) or a CSV with columns like <code>email, first_name, last_name, company</code> — extra columns become {{merge fields}}.</p>
-    <div class="field"><textarea id="i-csv" rows="7" placeholder="jane@example.com&#10;or&#10;email,first_name,company&#10;jane@example.com,Jane,Acme"></textarea></div>
-    <div class="field"><input type="file" id="i-file" accept=".csv,.txt,text/csv,text/plain"></div>
+    <div class="field"><textarea id="i-csv" aria-label="Email addresses or CSV to import" rows="7" placeholder="jane@example.com&#10;or&#10;email,first_name,company&#10;jane@example.com,Jane,Acme"></textarea></div>
+    <div class="field"><input type="file" id="i-file" aria-label="Or choose a CSV file" accept=".csv,.txt,text/csv,text/plain"></div>
     <div class="field"><label>What should this import do?</label><select id="i-mode">
       <option value="add">Add and update people</option><option value="new">Add new people only</option><option value="overwrite">Add, and replace existing details</option>
       <option value="unsubscribe">Unsubscribe these people</option><option value="blocklist">Block these people</option><option value="remove">Remove these people from a list</option></select>
@@ -1134,14 +1335,19 @@ function importModal() {
   };
   el('#i-mode').onchange = sync; el('#i-list').onchange = sync; sync();
   el('#i-x').onclick = m.close;
-  el('#i-file').onchange = async (e) => { const f = e.target.files[0]; if (f) el('#i-csv').value = await f.text(); };
+  el('#i-file').onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    const text = await readText(f);
+    if (text.startsWith('PK')) { e.target.value = ''; return toast('That is an Excel or zip file. In your spreadsheet choose “Save as” → CSV, then pick that file.', true); }
+    el('#i-csv').value = text;
+  };
   const body = (dryRun) => ({ csv: el('#i-csv').value, listId: el('#i-list').value || null, newListName: el('#i-new').value, tags: el('#i-tags').value, mode: el('#i-mode').value, dryRun });
   const show = (r) => {
     const n = (v, w) => (v ? `<li><b>${v}</b> ${w}</li>` : '');
     const items = [n(r.added, r.dryRun ? 'would be added' : `added to <b>${esc((CLIENTS.find((c) => String(c.id) === WS) || {}).name || 'this client')}</b>`), n(r.updated, r.dryRun ? 'would be updated' : 'updated'), n(r.skippedExisting, 'already here, left untouched'), n(r.unsubscribed, r.dryRun ? 'would be unsubscribed' : 'unsubscribed'), n(r.blocklisted, r.dryRun ? 'would be blocked' : 'blocked'), n(r.removed, r.dryRun ? 'would be removed from the list' : 'removed from the list'), n(r.notFound, 'not found'), n(r.duplicates, 'repeated in the file'), n(r.invalid, `not valid email addresses${r.invalidSamples.length ? ` (${r.invalidSamples.map(esc).join(', ')})` : ''}`), n(r.skippedUnsubscribed, 'unsubscribed earlier (kept unsubscribed)'), n(r.suppressed, 'on your block list (skipped)'), n(r.blocked, `skipped by your signup rules${r.blockedSamples?.length ? ': ' + r.blockedSamples.map(esc).join(', ') : ''}`)].join('');
-    el('#i-res').innerHTML = `<div class="card" style="margin-top:14px"><b>${r.dryRun ? '🔍 Check only: nothing was changed' : '✅ Done'}</b> · ${r.rows} ${r.rows === 1 ? 'row' : 'rows'} read<ul style="margin:8px 0 0 18px;padding:0">${items || '<li>Nothing to do.</li>'}</ul>${r.problems.length ? `<p style="margin:10px 0 0"><button class="small" id="i-rep">⬇ Download the ${r.problems.length} rows that need a look (CSV)</button></p>` : ''}</div>`;
+    el('#i-res').innerHTML = `<div class="card" style="margin-top:14px"><b>${r.dryRun ? 'Check only: nothing was changed' : 'Done'}</b> · ${r.rows} ${r.rows === 1 ? 'row' : 'rows'} read<ul style="margin:8px 0 0 18px;padding:0">${items || '<li>Nothing to do.</li>'}</ul>${r.problems.length ? `<p style="margin:10px 0 0"><button class="small" id="i-rep">${icon('download', 14)} Download the ${r.problems.length} rows that need a look (CSV)</button></p>` : ''}</div>`;
     const rep = el('#i-rep'); if (rep) rep.onclick = () => {
-      const q = (v) => '"' + String(v ?? '').replace(/"/g, '""') + '"', csv = 'row,email,what happened\n' + r.problems.map((p) => [p.row, q(p.email), q(p.reason)].join(',')).join('\n');
+      const q = (v) => { const t = String(v ?? ''); return '"' + (/^[=+\-@\t\r]/.test(t) ? "'" + t : t).replace(/"/g, '""') + '"'; }, csv = 'row,email,what happened\n' + r.problems.map((p) => [p.row, q(p.email), q(p.reason)].join(',')).join('\n');
       const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'import-report.csv'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
     };
   };
@@ -1157,7 +1363,7 @@ function importModal() {
 // Automations
 // ---------- Automations ----------
 const TRIGGER_NAMES = { list_join: 'Someone joins a list', tag_added: 'Someone gets a tag', link_click: 'Someone clicks a link', email_open: 'Someone opens a campaign email', date: 'A date on their profile arrives (birthday, renewal…)' };
-const STEP_INFO = { email: ['✉️', 'Send an email', 'brand'], wait: ['⏳', 'Wait', 'muted'], condition: ['🔀', 'If / else', 'warn'], tag: ['🏷', 'Add or remove tags', 'ok'], list: ['📋', 'Add or remove from a list', 'ok'], end: ['⏹', 'Stop here', 'err'] };
+const STEP_INFO = { email: ['mail', 'Send an email', 'brand'], wait: ['clock', 'Wait', 'muted'], condition: ['branch', 'If / else', 'warn'], tag: ['tag', 'Add or remove tags', 'ok'], list: ['list', 'Add or remove from a list', 'ok'], end: ['pause', 'Stop here', 'err'] };
 const RULE_NAMES = { opened_previous: 'opened the previous email', clicked_previous: 'clicked a link in the previous email', opened_any: 'opened any email in this automation', clicked_any: 'clicked any link in this automation', has_tag: 'has the tag…', in_list: 'is on the list…', field_equals: 'has a profile detail equal to…', opened_days: 'opened any email in the last … days' };
 const OFFSETS = [[0, 'on the day'], [1, '1 day before'], [3, '3 days before'], [7, '7 days before'], [14, '2 weeks before'], [30, '30 days before'], [-1, '1 day after'], [-7, '7 days after']];
 const trigSummary = (t, camps, lists) => ({
@@ -1176,7 +1382,7 @@ const classicAutomation = async (id) => {
   const lists = cache.lists;
   const listOpts = (sel, blank) => `${blank ? `<option value="">${blank}</option>` : ''}${lists.map((l) => `<option value="${l.id}" ${l.id == sel ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}`;
   const campOpts = (sel) => `<option value="">Any campaign</option>${camps.map((c) => `<option value="${c.id}" ${c.id == sel ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}`;
-  const num = (v, key, i, ph) => `<input type="number" min="0" step="1" class="mini" data-k="${key}" data-i="${i}" value="${v ?? 0}" title="${ph}">`;
+  const num = (v, key, i, ph) => `<input type="number" min="0" step="1" class="mini" data-k="${key}" data-i="${i}" value="${v ?? 0}" title="${ph}" aria-label="Wait, ${ph}">`;
   const isEnd = (s) => s.type === 'end';
 
   // "go to" jumps must point forward; keep them valid when steps move or are removed
@@ -1192,40 +1398,40 @@ const classicAutomation = async (id) => {
   const actionSelect = (s, k, i) => {
     const x = s[k] || { do: 'continue' };
     const later = a.steps.map((t, j) => [j, t]).filter(([j]) => j > i);
-    return `<select data-act="${k}" data-i="${i}" class="auto"><option value="continue" ${x.do === 'continue' ? 'selected' : ''}>carry on with the next step</option><option value="end" ${x.do === 'end' ? 'selected' : ''}>stop here</option>${later.map(([j, t]) => `<option value="goto:${j}" ${x.do === 'goto' && Number(x.step) === j ? 'selected' : ''}>jump to step ${j + 1} (${STEP_INFO[t.type || 'email'][1].toLowerCase()})</option>`).join('')}</select>`;
+    return `<select data-act="${k}" data-i="${i}" class="auto" aria-label="If ${k === 'then' ? 'yes' : 'no'}"><option value="continue" ${x.do === 'continue' ? 'selected' : ''}>carry on with the next step</option><option value="end" ${x.do === 'end' ? 'selected' : ''}>stop here</option>${later.map(([j, t]) => `<option value="goto:${j}" ${x.do === 'goto' && Number(x.step) === j ? 'selected' : ''}>jump to step ${j + 1} (${STEP_INFO[t.type || 'email'][1].toLowerCase()})</option>`).join('')}</select>`;
   };
   const ruleParams = (s, i) => {
     const r = s.rule || {};
-    if (r.kind === 'has_tag') return `<input class="auto" data-r="tag" data-i="${i}" placeholder="tag" value="${esc(r.tag)}">`;
-    if (r.kind === 'in_list') return `<select class="auto" data-r="list_id" data-i="${i}">${listOpts(r.list_id, 'choose a list')}</select>`;
-    if (r.kind === 'field_equals') return `<input class="auto" data-r="field" data-i="${i}" placeholder="detail, e.g. City" value="${esc(r.field)}"> = <input class="auto" data-r="value" data-i="${i}" placeholder="value" value="${esc(r.value)}">`;
-    if (r.kind === 'opened_days') return `<input type="number" min="1" class="mini" data-r="days" data-i="${i}" value="${r.days || 7}"> days`;
+    if (r.kind === 'has_tag') return `<input class="auto" data-r="tag" data-i="${i}" aria-label="Tag" placeholder="tag" value="${esc(r.tag)}">`;
+    if (r.kind === 'in_list') return `<select class="auto" data-r="list_id" data-i="${i}" aria-label="List">${listOpts(r.list_id, 'choose a list')}</select>`;
+    if (r.kind === 'field_equals') return `<input class="auto" data-r="field" data-i="${i}" aria-label="Profile detail" placeholder="detail, e.g. City" value="${esc(r.field)}"> = <input class="auto" data-r="value" data-i="${i}" aria-label="Value" placeholder="value" value="${esc(r.value)}">`;
+    if (r.kind === 'opened_days') return `<input type="number" min="1" class="mini" data-r="days" data-i="${i}" value="${r.days || 7}" aria-label="Number of days"> days`;
     return '';
   };
 
   const stepCard = (s, i) => {
     const t = s.type || 'email', [ic, label, col] = STEP_INFO[t], sx = st?.steps?.[i];
     let body = '';
-    if (t === 'email') body = `<div class="row">Wait ${num(s.delay_days, 'delay_days', i, 'days')} days ${num(s.delay_hours, 'delay_hours', i, 'hours')} hours, then send: <b>${esc(s.subject || '(no subject yet)')}</b> <span class="badge">${s.mode === 'text' ? 'plain text' : 'HTML'}</span> <button class="small" data-edit="${i}">✎ Write the email</button></div>
-      ${sx && (sx.sent || sx.waiting) ? `<div class="hint">${sx.sent} sent · ${pct(sx.opens, sx.sent)} opened · ${pct(sx.clicks, sx.sent)} clicked${sx.waiting ? ` · 👥 ${sx.waiting} waiting here` : ''}</div>` : ''}`;
-    else if (t === 'wait') body = `<div class="row">Wait ${num(s.delay_days, 'delay_days', i, 'days')} days ${num(s.delay_hours, 'delay_hours', i, 'hours')} hours before the next step.${sx?.waiting ? ` <span class="hint">👥 ${sx.waiting} waiting here</span>` : ''}</div><div class="hint">Tip: put a wait before an if/else, so contacts have time to open or click.</div>`;
-    else if (t === 'condition') body = `<div class="row">If the person <select class="auto" data-rule="${i}">${Object.entries(RULE_NAMES).map(([k, n]) => `<option value="${k}" ${s.rule?.kind === k ? 'selected' : ''}>${n}</option>`).join('')}</select> ${ruleParams(s, i)}</div>
+    if (t === 'email') body = `<div class="row">Wait ${num(s.delay_days, 'delay_days', i, 'days')} days ${num(s.delay_hours, 'delay_hours', i, 'hours')} hours, then send: <b>${esc(s.subject || '(no subject yet)')}</b> <span class="badge">${s.mode === 'text' ? 'plain text' : 'HTML'}</span> <button class="small" data-edit="${i}">${icon('edit', 14)} Write the email</button></div>
+      ${sx && (sx.sent || sx.waiting) ? `<div class="hint">${sx.sent} sent · ${pct(sx.opens, sx.sent)} opened · ${pct(sx.clicks, sx.sent)} clicked${sx.waiting ? ` · ${sx.waiting} waiting here` : ''}</div>` : ''}`;
+    else if (t === 'wait') body = `<div class="row">Wait ${num(s.delay_days, 'delay_days', i, 'days')} days ${num(s.delay_hours, 'delay_hours', i, 'hours')} hours before the next step.${sx?.waiting ? ` <span class="hint">${sx.waiting} waiting here</span>` : ''}</div><div class="hint">Tip: put a wait before an if/else, so contacts have time to open or click.</div>`;
+    else if (t === 'condition') body = `<div class="row">If the person <select class="auto" data-rule="${i}" aria-label="Condition">${Object.entries(RULE_NAMES).map(([k, n]) => `<option value="${k}" ${s.rule?.kind === k ? 'selected' : ''}>${n}</option>`).join('')}</select> ${ruleParams(s, i)}</div>
       <div class="row" style="margin-top:8px"><b>Yes →</b> ${actionSelect(s, 'then', i)}</div><div class="row" style="margin-top:6px"><b>No →</b> ${actionSelect(s, 'else', i)}</div>`;
-    else if (t === 'tag') body = `<div class="row">Add tags <input class="auto" data-tags="add" data-i="${i}" placeholder="vip, customer" value="${esc((s.add || []).join(', '))}"> remove tags <input class="auto" data-tags="remove" data-i="${i}" placeholder="lead" value="${esc((s.remove || []).join(', '))}"></div>`;
-    else if (t === 'list') body = `<div class="row">Add to <select class="auto" data-list="add" data-i="${i}">${listOpts(s.add, '— no change —')}</select> remove from <select class="auto" data-list="remove" data-i="${i}">${listOpts(s.remove, '— no change —')}</select></div>`;
+    else if (t === 'tag') body = `<div class="row">Add tags <input class="auto" data-tags="add" data-i="${i}" aria-label="Tags to add" placeholder="vip, customer" value="${esc((s.add || []).join(', '))}"> remove tags <input class="auto" data-tags="remove" data-i="${i}" aria-label="Tags to remove" placeholder="lead" value="${esc((s.remove || []).join(', '))}"></div>`;
+    else if (t === 'list') body = `<div class="row">Add to <select class="auto" data-list="add" data-i="${i}" aria-label="Add to list">${listOpts(s.add, '— no change —')}</select> remove from <select class="auto" data-list="remove" data-i="${i}" aria-label="Remove from list">${listOpts(s.remove, '— no change —')}</select></div>`;
     else body = '<div class="hint">The automation ends here for this person. Use it at the end of a branch.</div>';
-    return `<div class="stepcard c-${col}"><div class="row between"><div class="row"><span class="step-num">${i + 1}</span><b>${ic} ${label}</b></div>
-      <div class="row"><button class="small ghost" data-up="${i}" ${i === 0 ? 'disabled' : ''} title="Move up">↑</button><button class="small ghost" data-down="${i}" ${i === a.steps.length - 1 ? 'disabled' : ''} title="Move down">↓</button><button class="small ghost danger" data-del="${i}" title="Remove">✕</button></div></div>${body}</div>`;
+    return `<div class="stepcard c-${col}"><div class="row between"><div class="row"><span class="step-num">${i + 1}</span><b>${icon(ic, 14)} ${label}</b></div>
+      <div class="row"><button class="small ghost" data-up="${i}" ${i === 0 ? 'disabled' : ''} title="Move up" aria-label="Move step ${i + 1} up">↑</button><button class="small ghost" data-down="${i}" ${i === a.steps.length - 1 ? 'disabled' : ''} title="Move down" aria-label="Move step ${i + 1} down">↓</button><button class="small ghost danger" data-del="${i}" title="Remove" aria-label="Remove step ${i + 1}">${icon('x', 14)}</button></div></div>${body}</div>`;
   };
 
   const trigRow = (t, i) => `<div class="trigrow"><b>${TRIGGER_NAMES[t.type]}</b>
-      ${t.type === 'list_join' ? `<select class="auto" data-t="list_id" data-i="${i}">${listOpts(t.list_id, '— choose a list —')}</select>` : ''}
-      ${t.type === 'tag_added' ? `<input class="auto" data-t="tag" data-i="${i}" placeholder="the tag, e.g. vip" value="${esc(t.tag)}">` : ''}
-      ${t.type === 'link_click' ? `<select class="auto" data-t="campaign_id" data-i="${i}">${campOpts(t.campaign_id)}</select> <input class="auto" data-t="url_contains" data-i="${i}" placeholder="link contains… (optional, e.g. pricing)" value="${esc(t.url_contains)}">` : ''}
-      ${t.type === 'email_open' ? `<select class="auto" data-t="campaign_id" data-i="${i}">${campOpts(t.campaign_id)}</select>` : ''}
-      ${t.type === 'date' ? `<input class="auto" data-t="field" data-i="${i}" placeholder="profile detail, e.g. Birthday" value="${esc(t.field)}"> <select class="auto" data-t="offset_days" data-i="${i}">${OFFSETS.map(([v, n]) => `<option value="${v}" ${v === t.offset_days ? 'selected' : ''}>${n}</option>`).join('')}</select> <select class="auto" data-t="repeat" data-i="${i}"><option value="yearly" ${t.repeat !== 'once' ? 'selected' : ''}>every year</option><option value="once" ${t.repeat === 'once' ? 'selected' : ''}>only that date</option></select>` : ''}
-      <button class="small ghost danger" data-tdel="${i}" title="Remove this trigger">✕</button></div>`;
-  const goalRow = (g, i) => `<div class="trigrow">${g.type === 'tag' ? `…they get the tag <input class="auto" data-g="tag" data-i="${i}" value="${esc(g.tag)}" placeholder="e.g. bought">` : g.type === 'list' ? `…they join <select class="auto" data-g="list_id" data-i="${i}">${listOpts(g.list_id, '— choose a list —')}</select>` : '…they click a link in this automation’s emails'} <button class="small ghost danger" data-gdel="${i}">✕</button></div>`;
+      ${t.type === 'list_join' ? `<select class="auto" data-t="list_id" data-i="${i}" aria-label="Trigger list">${listOpts(t.list_id, '— choose a list —')}</select>` : ''}
+      ${t.type === 'tag_added' ? `<input class="auto" data-t="tag" data-i="${i}" aria-label="Trigger tag" placeholder="the tag, e.g. vip" value="${esc(t.tag)}">` : ''}
+      ${t.type === 'link_click' ? `<select class="auto" data-t="campaign_id" data-i="${i}" aria-label="Campaign">${campOpts(t.campaign_id)}</select> <input class="auto" data-t="url_contains" data-i="${i}" aria-label="Link contains" placeholder="link contains… (optional, e.g. pricing)" value="${esc(t.url_contains)}">` : ''}
+      ${t.type === 'email_open' ? `<select class="auto" data-t="campaign_id" data-i="${i}" aria-label="Campaign">${campOpts(t.campaign_id)}</select>` : ''}
+      ${t.type === 'date' ? `<input class="auto" data-t="field" data-i="${i}" aria-label="Date field" placeholder="profile detail, e.g. Birthday" value="${esc(t.field)}"> <select class="auto" data-t="offset_days" data-i="${i}" aria-label="When, relative to the date">${OFFSETS.map(([v, n]) => `<option value="${v}" ${v === t.offset_days ? 'selected' : ''}>${n}</option>`).join('')}</select> <select class="auto" data-t="repeat" data-i="${i}" aria-label="Repeat"><option value="yearly" ${t.repeat !== 'once' ? 'selected' : ''}>every year</option><option value="once" ${t.repeat === 'once' ? 'selected' : ''}>only that date</option></select>` : ''}
+      <button class="small ghost danger" data-tdel="${i}" title="Remove this trigger" aria-label="Remove">${icon('x', 14)}</button></div>`;
+  const goalRow = (g, i) => `<div class="trigrow">${g.type === 'tag' ? `…they get the tag <input class="auto" data-g="tag" data-i="${i}" aria-label="Stop when they get the tag" value="${esc(g.tag)}" placeholder="e.g. bought">` : g.type === 'list' ? `…they join <select class="auto" data-g="list_id" data-i="${i}" aria-label="Stop when they join the list">${listOpts(g.list_id, '— choose a list —')}</select>` : '…they click a link in this automation’s emails'} <button class="small ghost danger" data-gdel="${i}" title="Remove" aria-label="Remove">${icon('x', 14)}</button></div>`;
 
   const summary = () => st && st.enrolled ? `${st.enrolled} ${st.enrolled === 1 ? 'contact has' : 'contacts have'} entered · ${st.active} in progress · ${st.completed + st.stopped} finished${st.ended?.goal ? ` (${st.ended.goal} reached the goal)` : ''}${st.ended?.unsubscribed ? ` · ${st.ended.unsubscribed} unsubscribed` : ''}` : 'Nobody has entered yet.';
 
@@ -1235,12 +1441,12 @@ const classicAutomation = async (id) => {
       <div class="row"><label style="margin:0"><input type="checkbox" id="a-act" ${a.active ? 'checked' : ''}> Active</label><button class="primary" id="a-save">Save</button><button class="danger" id="a-del">Delete</button></div></div>
     <div class="card"><div class="two"><div class="field"><label>Name</label><input id="a-name" value="${esc(a.name)}"></div><div class="field"><label>Send from</label><select id="a-acc">${cache.accounts.map((x) => `<option value="${x.id}" ${x.id === a.account_id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div></div></div>
     <div class="card"><h2>1 · Starts when…</h2>${a.config.triggers.map(trigRow).join('') || '<p class="hint">Choose what makes someone enter this automation.</p>'}
-      <div class="row" style="margin-top:8px"><select id="t-add" class="auto"><option value="">＋ Add a trigger…</option>${Object.entries(TRIGGER_NAMES).map(([k, n]) => `<option value="${k}">${n}</option>`).join('')}</select><button class="small" id="a-enr">Also add contacts who already match</button></div>
+      <div class="row" style="margin-top:8px"><select id="t-add" class="auto" aria-label="Add a trigger"><option value="">Add a trigger…</option>${Object.entries(TRIGGER_NAMES).map(([k, n]) => `<option value="${k}">${n}</option>`).join('')}</select><button class="small" id="a-enr">Also add contacts who already match</button></div>
       <label style="margin-top:10px"><input type="checkbox" id="a-re" ${a.config.reenroll ? 'checked' : ''}> Let the same person go through it again if it triggers again <span class="hint">(birthdays use this automatically)</span></label></div>
     <div class="card"><h2>2 · What happens next</h2><div class="flow">${a.steps.map(stepCard).join('') || '<p class="hint">No steps yet. Add the first one below.</p>'}</div>
-      <div class="row" style="margin-top:12px">${Object.entries(STEP_INFO).map(([k, [ic, l]]) => `<button class="small" data-add="${k}">${ic} ${l}</button>`).join('')}</div></div>
+      <div class="row" style="margin-top:12px">${Object.entries(STEP_INFO).map(([k, [ic, l]]) => `<button class="small" data-add="${k}">${icon(ic, 14)} ${l}</button>`).join('')}</div></div>
     <div class="card"><h2>3 · Stop early when… <span class="hint">(optional)</span></h2>${a.config.goals.map(goalRow).join('') || '<p class="hint">For example: stop the follow-ups once they buy. People who unsubscribe always stop.</p>'}
-      <div class="row" style="margin-top:8px"><select id="g-add" class="auto"><option value="">＋ Add a stop condition…</option><option value="tag">They get a tag</option><option value="list">They join a list</option><option value="click">They click a link in this automation</option></select></div></div>`;
+      <div class="row" style="margin-top:8px"><select id="g-add" class="auto" aria-label="Add a stop condition"><option value="">Add a stop condition…</option><option value="tag">They get a tag</option><option value="list">They join a list</option><option value="click">They click a link in this automation</option></select></div></div>`;
     window.scrollTo(0, y);
     bind();
   };
@@ -1284,11 +1490,11 @@ const classicAutomation = async (id) => {
 
   function stepModal(i) {
     const s = a.steps[i];
-    const m = modal(`<h2>Email (step ${i + 1})</h2><div id="ed"></div><div class="field" style="margin-top:12px"><label>Replies</label><div id="s-rp"></div></div><div id="s-from" style="margin-top:12px"></div><div class="field" style="margin-top:12px"><label>Attachments</label><div id="s-att"></div><input type="file" id="s-file" multiple><div class="hint" id="s-msg">Sent with this email to everyone who reaches it. Up to 10 MB per file.</div></div><div class="row" style="margin-top:14px"><button class="primary" id="sk">Done</button><button id="sl">🧩 Load starter</button></div>`, { wide: true });
+    const m = modal(`<h2>Email (step ${i + 1})</h2><div id="ed"></div><div class="field" style="margin-top:12px"><label>Replies</label><div id="s-rp"></div></div><div id="s-from" style="margin-top:12px"></div><div class="field" style="margin-top:12px"><label>Attachments</label><div id="s-att"></div><input type="file" id="s-file" multiple><div class="hint" id="s-msg">Sent with this email to everyone who reaches it. Up to 10 MB per file.</div></div><div class="row" style="margin-top:14px"><button class="primary" id="sk">Done</button><button id="sl">${icon('templates', 14)} Load starter</button></div>`, { wide: true });
     const ed = createEditor($('#ed', m.el), s);
     const drawAtt = async () => {
       const all = await api(`/attachments?scope=automation&owner_id=${a.id}`).catch(() => []), mine = all.filter((f) => (s.attach_ids || []).includes(f.id));
-      $('#s-att', m.el).innerHTML = mine.map((f) => `<div class="row between attrow"><span>📎 ${esc(f.name)} <span class="hint">${fileKb(f.size)}</span></span><button class="small ghost danger" data-sdel="${f.id}">✕</button></div>`).join('') || '<span class="hint">No files attached to this email.</span>';
+      $('#s-att', m.el).innerHTML = mine.map((f) => `<div class="row between attrow"><span>${esc(f.name)} <span class="hint">${fileKb(f.size)}</span></span><button class="small ghost danger" data-sdel="${f.id}" title="Remove" aria-label="Remove">${icon('x', 14)}</button></div>`).join('') || '<span class="hint">No files attached to this email.</span>';
       $$('[data-sdel]', m.el).forEach((b) => b.onclick = guard(async () => { await api('/attachments/' + b.dataset.sdel, 'DELETE'); s.attach_ids = (s.attach_ids || []).filter((x) => x !== +b.dataset.sdel); drawAtt(); }));
     };
     const paintRp = () => { $('#s-rp', m.el).innerHTML = replyBox(s.reply_mode, s.reply_to, 'srp'); $$('input[name="srp"]', m.el).forEach((r) => r.onchange = () => { s.reply_mode = r.value; s.reply_to = ''; paintRp(); }); $('#srp-to', m.el).oninput = (e) => { s.reply_to = e.target.value; }; };
@@ -1354,13 +1560,13 @@ views.settings = async (op, id) => {
   const s = await api('/settings');
   setTimeout(() => { if (op === 'edit') { const a = cache.accounts.find((x) => x.id == id); if (a) accountModal(a); history.replaceState(null, '', '#/settings'); } }, 0);
   main.innerHTML = `<h1>Settings</h1><p class="sub">Connect your email accounts and set sender details.</p>
-  <div class="card"><div class="row between"><h2 style="margin:0">Sending accounts</h2><button class="primary" id="s-add">＋ Add account</button></div>
-  ${cache.accounts.length ? `<table style="margin-top:12px"><tr><th>Name</th><th>From</th><th>Server</th><th>Pace</th><th></th></tr>${cache.accounts.map((a) => `<tr><td><b>${esc(a.name)}</b>${a.auth_error ? '<div><span class="badge failed" title="' + esc(a.auth_error) + '">⚠ Wrong username/password</span></div>' : a.in_error ? '<div><span class="badge warn" title="' + esc(a.in_error) + '">⚠ Incoming mail login failed</span></div>' : ''}</td><td>${esc(a.from_email || '—')}</td><td>${a.type === 'sink' ? 'Test mode' : ['ses', 'sendgrid', 'mailgun', 'zeptomail', 'brevo'].includes(a.type) ? a.type.toUpperCase() + ' API' : esc(a.host) + ':' + a.port}</td><td>${a.per_minute}/min${a.effective_cap ? ` · ${a.effective_cap}/day` : ''}${a.warmup ? ' 🔥 warm-up' : ''}</td><td class="row"><button class="small" data-t="${a.id}">Test</button><button class="small" data-e="${a.id}">Edit</button></td></tr>`).join('')}</table>` : '<p class="hint" style="margin-top:12px">No accounts yet. Add one (or a Test mode to practise).</p>'}</div>
+  <div class="card"><div class="row between"><h2 style="margin:0">Sending accounts</h2><button class="primary adm" id="s-add">${icon('plus', 14)} Add account</button></div>
+  ${cache.accounts.length ? `<table style="margin-top:12px"><tr><th>Name</th><th>From</th><th>Server</th><th>Pace</th><th></th></tr>${cache.accounts.map((a) => `<tr><td><b>${esc(a.name)}</b>${a.auth_error ? '<div><span class="badge failed" title="' + esc(a.auth_error) + '">Wrong username/password</span></div>' : a.in_error ? '<div><span class="badge warn" title="' + esc(a.in_error) + '">Incoming mail login failed</span></div>' : ''}</td><td>${esc(a.from_email || '—')}</td><td>${a.type === 'sink' ? 'Test mode' : ['ses', 'sendgrid', 'mailgun', 'zeptomail', 'brevo'].includes(a.type) ? a.type.toUpperCase() + ' API' : esc(a.host) + ':' + a.port}</td><td>${a.per_minute || 30}/min${a.effective_cap ? ` · ${a.effective_cap}/day` : ''}${a.warmup ? ' · warm-up' : ''}</td><td class="row"><button class="small adm" data-t="${a.id}">Test</button><button class="small adm" data-e="${a.id}">Edit</button></td></tr>`).join('')}</table>` : '<p class="hint" style="margin-top:12px">No accounts yet. Add one (or a Test mode to practise).</p>'}</div>
   <div class="card"><h2>Compliance & tracking</h2><div class="field"><label>Your business name &amp; postal address <span class="hint">(added to every email footer — required by anti-spam laws like CAN-SPAM)</span></label><input id="s-addr" value="${esc(s.company_address)}" placeholder="Acme Inc, 123 Main St, City, Country"></div>
   
   <div class="field"><label>Public web address of this app <span class="hint">(used in open-tracking, click-tracking and unsubscribe links)</span></label><input id="s-base" value="${esc(s.base_url)}"><div class="hint">Recipients' devices must be able to reach this address. On your own computer it's <code>http://localhost:${s.port}</code>, which only works for you. To make unsubscribe &amp; tracking work for everyone, expose MailPilot with a free tunnel (e.g. Cloudflare Tunnel or ngrok) and paste its https address here.</div></div>
-  <button class="primary" id="s-save">Save</button><p class="hint">Data is stored in: <code>${esc(s.data_dir)}</code> — back up this folder to back up everything.</p></div>`;
-  api('/webhooks').then((w) => {
+  <button class="primary adm" id="s-save">Save</button><p class="hint">Data is stored in: <code>${esc(s.data_dir)}</code> — back up this folder to back up everything.</p></div>`;
+  ownerGet('/webhooks').then((w) => {
     const u = (n) => `${w.base}/webhook/${w.secret}/${n}`;
     $('#main').insertAdjacentHTML('beforeend', `<div class="card"><h2>Bounce & complaint webhooks</h2><p class="hint" style="margin-top:-6px">If you send through Brevo, SendGrid, Mailgun, Postmark, Resend, Mailjet, MailerSend, ZeptoMail or Amazon SES, tell the provider to report bounces and spam complaints to these addresses so MailPilot can suppress those contacts automatically. They need your <b>public web address</b> above to be reachable from the internet. Keep these links private.</p>
       <div class="field"><label>SendGrid → Settings → Mail Settings → Event Webhook (tick Bounced, Dropped, Spam Reports)</label><input readonly value="${esc(u('sendgrid'))}"></div>
@@ -1378,7 +1584,7 @@ views.settings = async (op, id) => {
   api('/security').then((sec) => {
     const el = document.createElement('div'); el.className = 'card';
     el.innerHTML = `<h2>Security</h2>
-      <p>${sec.password_set ? '🔒 <b>Admin password is ON.</b> Anyone opening MailPilot from any address must sign in.' : '🔓 <b>No admin password.</b> The admin screens open only on this computer (<code>localhost</code>). Any other address — a tunnel, a server, your network — is locked out. Set a password to use MailPilot from anywhere.'}</p>
+      <p>${sec.password_set ? '<b>Admin password is ON.</b> Anyone opening MailPilot from any address must sign in.' : '<b>No admin password.</b> The admin screens open only on this computer (<code>localhost</code>). Any other address — a tunnel, a server, your network — is locked out. Set a password to use MailPilot from anywhere.'}</p>
       ${sec.managed_by_env ? '<p class="hint">The password is set by the <code>MAILPILOT_ADMIN_PASSWORD</code> environment variable on the server. Change it there.</p>' : `
       ${sec.password_set ? '<div class="field"><label>Current password</label><input type="password" id="sec-cur" autocomplete="current-password"></div>' : ''}
       <div class="two"><div class="field"><label>${sec.password_set ? 'New password' : 'Choose a password'} <span class="hint">(10+ characters)</span></label><input type="password" id="sec-new" autocomplete="new-password"></div><div class="field"><label>Repeat it</label><input type="password" id="sec-rep" autocomplete="new-password"></div></div>
@@ -1397,7 +1603,7 @@ views.settings = async (op, id) => {
   api('/security').then((sec) => {
     const g = sec.google, el = document.createElement('div'); el.className = 'card';
     el.innerHTML = `<h2>Sign in with Google</h2>
-      <p>${g.enabled ? '✅ <b>Google sign-in is ON.</b> People on the list below can sign in (and sign up on their first visit) from any address.' : 'Let you and your team sign in with a Google account — no password to remember. Only Google accounts you list below can get in.'}</p>
+      <p>${g.enabled ? '<b>Google sign-in is ON.</b> People on the list below can sign in (and sign up on their first visit) from any address.' : 'Let you and your team sign in with a Google account — no password to remember. Only Google accounts you list below can get in.'}</p>
       ${g.env ? '<p class="hint">Configured by environment variables on the server.</p>' : `
       <details ${g.enabled ? '' : 'open'}><summary><b>How to set it up (5 minutes, free)</b></summary><ol class="hint" style="line-height:1.7">
         <li>Open <b>console.cloud.google.com</b> → create a project → <b>APIs &amp; Services → OAuth consent screen</b> (choose External, add your app name and email).</li>
@@ -1451,12 +1657,12 @@ views.settings = async (op, id) => {
     });
   }).catch(() => {});
 
-  api('/activity').then((first) => {
+  ownerGet('/activity').then((first) => {
     const el = document.createElement('div'); el.className = 'card';
     let rows = first.rows, lastBatch = first.rows.length;
     el.innerHTML = `<h2>Activity log</h2>
       <p>Who did what, and when. Only the admin can see this. It records actions (sent, deleted, imported, changed access), never message text, contact details or passwords, and is kept for about 13 months.</p>
-      <div class="row" style="gap:10px;align-items:center;margin-bottom:8px"><label style="margin:0">Client <select id="ac-c" data-nodraft style="width:auto"><option value="0">All clients</option>${first.clients.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></label><a class="btn" href="/api/activity/export">⬇ Download as spreadsheet (CSV)</a></div>
+      <div class="row" style="gap:10px;align-items:center;margin-bottom:8px"><label style="margin:0">Client <select id="ac-c" data-nodraft style="width:auto"><option value="0">All clients</option>${first.clients.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></label><a class="btn" href="/api/activity/export">${icon('download', 14)} Download as spreadsheet (CSV)</a></div>
       <div id="ac-t"></div>`;
     $('#main').append(el);
     const draw = () => {
@@ -1479,8 +1685,8 @@ views.settings = async (op, id) => {
         <div class="two"><div class="field"><label>Never accept these email domains <span class="hint">(one per line)</span></label><textarea id="pv-block" rows="3" placeholder="competitor.com">${esc(p.domain_block.join('\n'))}</textarea></div>
         <div class="field"><label>Only accept these email domains <span class="hint">(one per line; leave empty to accept anyone)</span></label><textarea id="pv-allow" rows="3" placeholder="yourcompany.com">${esc(p.domain_allow.join('\n'))}</textarea></div></div>
         <h3 style="margin:14px 0 6px;font-size:15px">“I am not a robot” check <span class="hint" style="font-weight:400">(optional)</span></h3>
-        <div class="row" style="gap:8px;flex-wrap:wrap"><select id="pv-cap" style="width:auto"><option value="">Off</option><option value="turnstile" ${c.provider === 'turnstile' ? 'selected' : ''}>Cloudflare Turnstile</option><option value="hcaptcha" ${c.provider === 'hcaptcha' ? 'selected' : ''}>hCaptcha</option></select>
-          <input id="pv-site" placeholder="Site key" value="${esc(c.site_key)}" style="flex:1;min-width:160px"><input id="pv-secret" type="password" autocomplete="new-password" placeholder="${c.has_secret ? 'Secret key (saved: leave empty to keep it)' : 'Secret key'}" style="flex:1;min-width:160px"></div>
+        <div class="row" style="gap:8px;flex-wrap:wrap"><select id="pv-cap" aria-label="Robot check provider" style="width:auto"><option value="">Off</option><option value="turnstile" ${c.provider === 'turnstile' ? 'selected' : ''}>Cloudflare Turnstile</option><option value="hcaptcha" ${c.provider === 'hcaptcha' ? 'selected' : ''}>hCaptcha</option></select>
+          <input id="pv-site" aria-label="Site key" placeholder="Site key" value="${esc(c.site_key)}" style="flex:1;min-width:160px"><input id="pv-secret" aria-label="Secret key" type="password" autocomplete="new-password" placeholder="${c.has_secret ? 'Secret key (saved: leave empty to keep it)' : 'Secret key'}" style="flex:1;min-width:160px"></div>
         <p class="hint">Create a free account with the provider to get the two keys. Visitors' browsers talk to that provider to prove they are real, so mention it in your privacy notice.</p>
         <h3 style="margin:14px 0 6px;font-size:15px">Proof of consent</h3>
         ${chk('pv-ip', p.record_ip, 'Keep the network (IP) address of each signup', '(with the date, as proof that the person agreed)')}
@@ -1591,7 +1797,7 @@ views.settings = async (op, id) => {
   }).catch(() => {});
 
   renderGeoCard({ $, esc, api, toast, guard, main, every });
-  api('/hosting').then((h) => {
+  ownerGet('/hosting').then((h) => {
     const el = document.createElement('div'); el.className = 'card';
     const when = (ms) => (ms ? dt(ms) : 'none yet');
     const rows = [
@@ -1602,15 +1808,15 @@ views.settings = async (op, id) => {
       [h.backup.days > 0, h.backup.days ? `Automatic daily backup is working (last: ${esc(h.backup.last_day)}, ${h.backup.days} day${h.backup.days > 1 ? 's' : ''} kept)` : 'No automatic backup yet (the first one is made shortly after MailPilot starts)'],
     ];
     el.innerHTML = `<h2>Go online (hosting)</h2><p>${h.platform ? `Running on <b>${esc(h.platform)}</b>.` : 'Running on this computer.'} Put MailPilot on an always-on server so clients can open report and approval links at any time. Step-by-step guide: <b>HOSTING.md</b> in the MailPilot folder.</p>
-      <ul class="check-list" style="list-style:none;padding:0">${rows.map(([ok, t]) => `<li>${ok ? '✅' : '⚠️'} ${t}</li>`).join('')}
-      <li>ℹ️ Data folder: <code>${esc(h.data_dir)}</code> <span class="hint">— on a server this must be on a <b>persistent disk</b>, or everything is lost when it restarts.</span></li></ul>
-      <div class="row"><button id="h-ports">Test email ports from this server</button><a class="btn" href="/api/backup">⬇ Download a backup of all clients</a>${h.encryption?.source === 'file' ? '<a class="btn" href="/api/encryption/key">🔑 Download the encryption key</a>' : ''}</div>
+      <ul class="check-list" style="list-style:none;padding:0">${rows.map(([ok, t]) => `<li>${icon(ok ? 'check' : 'alert', 14, ok ? 'Fine' : 'Warning')} ${t}</li>`).join('')}
+      <li>${icon('info', 14)} Data folder: <code>${esc(h.data_dir)}</code> <span class="hint">— on a server this must be on a <b>persistent disk</b>, or everything is lost when it restarts.</span></li></ul>
+      <div class="row"><button id="h-ports">Test email ports from this server</button><a class="btn" href="/api/backup">${icon('download', 14)} Download a backup of all clients</a>${h.encryption?.source === 'file' ? `<a class="btn" href="/api/encryption/key">${icon('key', 14)} Download the encryption key</a>` : ''}</div>
       <div id="h-res" class="hint" style="margin-top:10px"></div>
       <p class="hint">Backups hold your sending-account passwords in encrypted form. The key is <b>not</b> in the backup, so a stolen backup file is not enough to read them. To restore on another server and keep the passwords, download the key and set it there as <code>MAILPILOT_SECRET_KEY</code>; otherwise you just type each password again. Keep the key private and separate from backups.</p>
       <hr style="border:0;border-top:1px solid var(--line);margin:16px 0">
       <h3 style="margin:0 0 6px;font-size:15px">Moving to another host, or recovering data?</h3>
       <p class="hint">You can switch hosting at any time: <b>1)</b> download a backup here, <b>2)</b> set MailPilot up on the new host (HOSTING.md), <b>3)</b> open it, go to this card and restore the backup. Your clients, contacts, campaigns, reports and approval history come with it. The new server keeps its own sign-in settings and public address.</p>
-      <div class="row"><input type="file" id="h-file" accept=".gz,.tgz,application/gzip,application/x-gzip" style="max-width:340px"><button class="danger" id="h-restore">Restore from this backup…</button></div>
+      <div class="row"><input type="file" id="h-file" aria-label="Backup file to restore" accept=".gz,.tgz,application/gzip,application/x-gzip" style="max-width:340px"><button class="danger" id="h-restore">Restore from this backup…</button></div>
       <div id="h-rres" class="hint" style="margin-top:10px"></div>`;
     $('#main').append(el);
     $('#h-restore', el).onclick = guard(async () => {
@@ -1621,17 +1827,17 @@ views.settings = async (op, id) => {
       const r = await fetch('/api/backup/restore', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Workspace': WS }, body: f });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) { out.innerHTML = `<b style="color:var(--err)">${esc(j.error || 'The restore failed.')}</b> Nothing was changed.`; return; }
-      out.innerHTML = `✅ Restored ${j.clients.length} client${j.clients.length > 1 ? 's' : ''}: ${j.clients.map(esc).join(', ')}. Reloading…`;
+      out.innerHTML = `Restored ${j.clients.length} client${j.clients.length > 1 ? 's' : ''}: ${j.clients.map(esc).join(', ')}. Reloading…`;
       setWs(1); history.replaceState(null, '', '#/'); setTimeout(() => location.reload(), 1500);
     });
     $('#h-ports', el).onclick = guard(async () => {
       const out = $('#h-res', el); out.textContent = 'Testing… (up to 10 seconds)';
       const r = await api('/hosting/ports', 'POST');
-      out.innerHTML = r.results.map((x) => `${x.ok ? '✅' : '❌'} ${esc(x.label)} <span class="hint">${x.ok ? 'open' : esc(x.note)}</span>`).join('<br>') + `<p><b>${esc(r.advice)}</b></p>`;
+      out.innerHTML = r.results.map((x) => `${icon(x.ok ? 'check' : 'x', 14, x.ok ? 'Open' : 'Blocked')} ${esc(x.label)} <span class="hint">${x.ok ? 'open' : esc(x.note)}</span>`).join('<br>') + `<p><b>${esc(r.advice)}</b></p>`;
     });
   }).catch(() => {});
 
-  Promise.all([api('/keys'), api('/outhooks'), api('/settings'), api('/workspaces')]).then(([keys, hk, set, ws]) => {
+  Promise.all([ownerGet('/keys'), ownerGet('/outhooks'), api('/settings'), api('/workspaces')]).then(([keys, hk, set, ws]) => {
     const el = document.createElement('div'); el.className = 'card';
     const base = (set.base_url || location.origin).replace(/\/$/, '');
     const client = (ws.workspaces.find((w) => String(w.id) === String(ws.current)) || {}).name || 'this client';
@@ -1641,7 +1847,7 @@ views.settings = async (op, id) => {
       el.innerHTML = `<h2>Connect other tools</h2><p>Let a website form, Zapier or Make add contacts to MailPilot, and be told when something happens. Everything here belongs to <b>${esc(client)}</b> only.</p>
         <h3 style="font-size:15px;margin:14px 0 6px">API keys</h3>
         ${keys.length ? `<table><tr><th>Name</th><th>Key starts with</th><th>Last used</th><th></th></tr>${keys.map((k) => `<tr><td><b>${esc(k.name)}</b></td><td><code>${esc(k.prefix)}…</code></td><td>${k.last_used ? dt(k.last_used) : '<span class="hint">never</span>'}</td><td><button class="small danger" data-kdel="${k.id}">Revoke</button></td></tr>`).join('')}</table>` : '<p class="hint">No keys yet.</p>'}
-        <div class="row" style="margin:8px 0"><input id="k-name" placeholder="Name, e.g. Website signup form" style="max-width:300px"><button class="primary" id="k-new">Create key</button></div>
+        <div class="row" style="margin:8px 0"><input id="k-name" aria-label="Name of the new API key" placeholder="Name, e.g. Website signup form" style="max-width:300px"><button class="primary" id="k-new">Create key</button></div>
         <details><summary class="hint"><b>How to use the API</b></summary><div class="hint" style="margin-top:8px;line-height:1.6">
           Send a request with your key. For example, to add (or update) a person from a website form:
           <pre class="code">curl -X POST ${esc(base)}/api/v1/contacts \\
@@ -1661,8 +1867,8 @@ views.settings = async (op, id) => {
         <p class="hint" style="margin-top:-2px">Lets an assistant look up contacts, add or tag them, read campaign results, count how many people a set of rules reaches and send a single email, using one of the keys above. It sees only this client and <b>cannot send a campaign to a list</b>. Add this to the assistant's MCP settings (for Claude Desktop: <i>claude_desktop_config.json</i>), replacing <code>YOUR_KEY</code>:</p>
         <pre class="code" id="mcp-conf" style="user-select:all">Loading…</pre><div class="row"><button class="small" id="mcp-copy">Copy</button></div>
         <h3 style="font-size:15px;margin:18px 0 6px">Webhooks <span class="hint">— MailPilot tells your tool when something happens</span></h3>
-        ${hk.hooks.length ? `<table><tr><th>Name</th><th>Sends to</th><th>When</th><th>Last delivery</th><th></th></tr>${hk.hooks.map((h) => `<tr><td><b>${esc(h.name || 'Webhook')}</b>${h.active ? '' : ' <span class="badge draft">paused</span>'}</td><td><code style="word-break:break-all">${esc(h.url)}</code></td><td class="hint">${h.events.map((e) => esc(NAMES[e] || e)).join(', ')}</td><td class="hint">${h.last_status ? (/^OK/.test(h.last_status) ? '✅ ' : '⚠️ ') + esc(h.last_status) + (h.last_at ? '<br>' + dt(h.last_at) : '') : 'nothing yet'}</td><td><button class="small" data-htest="${h.id}">Test</button> <button class="small" data-hpause="${h.id}">${h.active ? 'Pause' : 'Resume'}</button> <button class="small ghost" data-hsec="${h.id}">Secret</button> <button class="small danger" data-hdel="${h.id}">Delete</button></td></tr>`).join('')}</table>` : '<p class="hint">No webhooks yet.</p>'}
-        <div class="field" style="margin-top:10px"><label>Add a webhook</label><div class="row"><input id="h-name" placeholder="Name (optional)" style="max-width:200px"><input id="h-url" placeholder="https://hooks.example.com/…" style="flex:1;min-width:240px"></div>
+        ${hk.hooks.length ? `<table><tr><th>Name</th><th>Sends to</th><th>When</th><th>Last delivery</th><th></th></tr>${hk.hooks.map((h) => `<tr><td><b>${esc(h.name || 'Webhook')}</b>${h.active ? '' : ' <span class="badge draft">paused</span>'}</td><td><code style="word-break:break-all">${esc(h.url)}</code></td><td class="hint">${h.events.map((e) => esc(NAMES[e] || e)).join(', ')}</td><td class="hint">${h.last_status ? icon(/^OK/.test(h.last_status) ? 'check' : 'alert', 14) + ' ' + esc(h.last_status) + (h.last_at ? '<br>' + dt(h.last_at) : '') : 'nothing yet'}</td><td><button class="small" data-htest="${h.id}">Test</button> <button class="small" data-hpause="${h.id}">${h.active ? 'Pause' : 'Resume'}</button> <button class="small ghost" data-hsec="${h.id}">Secret</button> <button class="small danger" data-hdel="${h.id}">Delete</button></td></tr>`).join('')}</table>` : '<p class="hint">No webhooks yet.</p>'}
+        <div class="field" style="margin-top:10px"><label>Add a webhook</label><div class="row"><input id="h-name" placeholder="Name (optional)" style="max-width:200px"><input id="h-url" aria-label="Web address to send events to" placeholder="https://hooks.example.com/…" style="flex:1;min-width:240px"></div>
           <div class="chips" id="h-ev" style="margin-top:8px">${hk.events.map((e) => `<span class="chip ${DEF.includes(e) ? 'on' : ''}" data-e="${e}">${esc(NAMES[e] || e)}</span>`).join('')}</div>
           <div class="hint">Opens and clicks can be very frequent, so they are off unless you pick them. Every delivery is signed so your tool can check it came from MailPilot.</div><div class="row" style="margin-top:8px"><button class="primary" id="h-add">Add webhook</button></div></div>
         <details><summary class="hint">Checking the signature</summary><div class="hint" style="margin-top:6px">Each request has the header <code>X-MailPilot-Signature: sha256=…</code>, an HMAC-SHA256 of the raw request body using the webhook’s secret. <code>X-MailPilot-Delivery</code> is the same on retries, so you can ignore repeats. If your tool does not answer with a 2xx code, MailPilot tries again up to three more times.</div></details>`;
@@ -1679,7 +1885,7 @@ views.settings = async (op, id) => {
       $('#h-add', el).onclick = guard(async () => { await api('/outhooks', 'POST', { name: $('#h-name', el).value, url: $('#h-url', el).value, events: $$('#h-ev .on', el).map((c) => c.dataset.e) }); toast('Webhook added'); draw(keys, await api('/outhooks')); });
       $$('[data-hdel]', el).forEach((b) => b.onclick = guard(async () => { if (confirm('Delete this webhook?')) { await api('/outhooks/' + b.dataset.hdel, 'DELETE'); draw(keys, await api('/outhooks')); } }));
       $$('[data-hpause]', el).forEach((b) => b.onclick = guard(async () => { const h = hk.hooks.find((x) => x.id == b.dataset.hpause); await api('/outhooks/' + h.id, 'PUT', { url: h.url, events: h.events, name: h.name, active: !h.active }); draw(keys, await api('/outhooks')); }));
-      $$('[data-htest]', el).forEach((b) => b.onclick = guard(async () => { const r = await api(`/outhooks/${b.dataset.htest}/test`, 'POST'); toast(r.ok ? 'Test delivered ✓' : 'Test failed: ' + (r.message || 'the receiver answered ' + r.status), !r.ok); draw(keys, await api('/outhooks')); }));
+      $$('[data-htest]', el).forEach((b) => b.onclick = guard(async () => { const r = await api(`/outhooks/${b.dataset.htest}/test`, 'POST'); toast(r.ok ? 'Test delivered' : 'Test failed: ' + (r.message || 'the receiver answered ' + r.status), !r.ok); draw(keys, await api('/outhooks')); }));
       $$('[data-hsec]', el).forEach((b) => b.onclick = () => { const h = hk.hooks.find((x) => x.id == b.dataset.hsec); const m = modal(`<h2>Signing secret</h2><p class="hint">Use this to check the signature of each delivery. Keep it private.</p><div class="row"><input readonly value="${esc(h.secret)}" style="flex:1;min-width:260px;font-family:monospace"><button class="primary" id="sc-c">Copy</button></div><div class="row" style="margin-top:12px"><button id="sc-x">Close</button></div>`); $('#sc-c', m.el).onclick = () => { navigator.clipboard?.writeText(h.secret); toast('Copied'); }; $('#sc-x', m.el).onclick = m.close; });
     };
     draw(keys, hk);
@@ -1705,9 +1911,9 @@ function addPasswordToggles(root) {
     inp.replaceWith(wrap); wrap.append(inp);
     inp.style.paddingRight = '84px';
     const b = document.createElement('button');
-    b.type = 'button'; b.className = 'small ghost'; b.textContent = '👁 Show'; b.title = 'Show or hide what you type';
+    b.type = 'button'; b.className = 'small ghost'; b.innerHTML = icon('eye', 14) + ' Show'; b.title = 'Show or hide what you type';
     b.style.cssText = 'position:absolute;right:4px;top:50%;transform:translateY(-50%)';
-    b.onclick = () => { const show = inp.type === 'password'; inp.type = show ? 'text' : 'password'; b.textContent = show ? '🙈 Hide' : '👁 Show'; inp.focus(); };
+    b.onclick = () => { const show = inp.type === 'password'; inp.type = show ? 'text' : 'password'; b.innerHTML = icon('eye', 14) + (show ? ' Hide' : ' Show'); inp.focus(); };
     wrap.append(b);
   });
 }
@@ -1730,23 +1936,27 @@ function connFields(a) {
       <div class="hint">Uses the same username and password as sending.</div></details>`;
 }
 
+// Operators are refused these by the server (lib/roles.js): say so plainly instead of opening a form that cannot be saved.
+const ownerOnly = () => { if (window.__mpRole !== 'operator') return false; toast('This is for the MailPilot owner. Ask them to do it.'); return true; };
+const ownerGet = (path) => api('/security').then((s) => (s.role === 'operator' ? Promise.reject(new Error('owner only')) : api(path)));
 function accountModal(acc) {
+  if (ownerOnly()) return;
   const a = acc ? { ...acc } : { type: 'smtp', port: 587, secure: 0, per_minute: 30, daily_limit: 0, imap_port: 993, imap_secure: 1 };
   const m = modal('');
   const draw = () => {
     m.el.innerHTML = `<h2>${acc ? 'Edit' : 'Add'} sending account</h2>
-    ${acc ? '' : `<div class="field"><label>Provider</label><div class="chips" id="a-pre">${Object.entries(PRESETS).map(([k, p]) => `<span class="chip ${a._p === k ? 'on' : ''}" data-k="${k}">${esc(p.name)}</span>`).join('')}</div></div>`}
-    ${a.type === 'smtp' ? `<div class="card" style="padding:12px;background:var(--soft)"><label>✨ Find my settings automatically</label><div class="row"><input id="a-det" style="flex:1;min-width:200px" placeholder="Type your email address, e.g. you@yourcompany.com" value="${esc(a._det || a.from_email || '')}"><button type="button" id="a-det-go" class="primary">🔍 Find</button></div>
+    ${acc ? '' : `<div class="field"><label>Provider</label><div class="chips" id="a-pre">${Object.entries(PRESETS).map(([k, p]) => `<button type="button" class="chip ${a._p === k ? 'on' : ''}" aria-pressed="${a._p === k}" data-k="${k}">${esc(p.name)}</button>`).join('')}</div></div>`}
+    ${a.type === 'smtp' ? `<div class="card" style="padding:12px;background:var(--soft)"><label>${icon('sparkle', 14)} Find my settings automatically</label><div class="row"><input id="a-det" style="flex:1;min-width:200px" placeholder="Type your email address, e.g. you@yourcompany.com" value="${esc(a._det || a.from_email || '')}"><button type="button" id="a-det-go" class="primary">${icon('search', 14)} Find</button></div>
       <div id="a-detect-res" class="hint" style="margin-top:6px">${a._found || 'We check a list of known providers, the Mozilla Thunderbird settings database, your domain’s own settings and its mail records — then fill in the server details for you.'}</div>
       ${a._alt && a._alt.imap && a._alt.pop3 ? `<button type="button" class="small" id="a-swap" style="margin-top:6px">Use ${a.in_type === 'pop3' ? 'IMAP' : 'POP3'} for incoming mail instead</button>` : ''}</div>` : ''}
-    ${a._test ? `<div class="card" style="border-color:var(--err)"><b>❌ ${esc(a._test.msg)}</b><div class="hint">${a._test.incoming ? 'Your account was saved and can send. Fix the incoming settings if you want to read mail or catch bounces.' : 'Your account was saved, but it cannot send until the username and password are right. Correct them and press Save again.'}</div></div>` : ''}
+    ${a._test ? `<div class="card" style="border-color:var(--err)"><b>${icon('alert', 14)} ${esc(a._test.msg)}</b><div class="hint">${a._test.incoming ? 'Your account was saved and can send. Fix the incoming settings if you want to read mail or catch bounces.' : 'Your account was saved, but it cannot send until the username and password are right. Correct them and press Save again.'}</div></div>` : ''}
     ${a._hint ? `<p class="hint">${esc(a._hint)}</p>` : ''}
     <div class="two"><div class="field"><label>Account name</label><input data-f="name" value="${esc(a.name)}"></div><div class="field"><label>From name</label><input data-f="from_name" value="${esc(a.from_name)}" placeholder="Jane at Acme"></div></div>
     <div class="two"><div class="field"><label>From email</label><input data-f="from_email" value="${esc(a.from_email)}" placeholder="you@yourdomain.com"></div><div class="field"><label>Reply-to <span class="hint">(optional)</span></label><input data-f="reply_to" value="${esc(a.reply_to)}"></div></div>
     <div class="field"><label>More From addresses <span class="hint">(optional, one per line; each must be verified with your email provider)</span></label><textarea data-f="from_extra" rows="3" placeholder="Acme Support <support@acme.com>">${esc(a.from_extra)}</textarea></div>
     ${connFields(a)}
     <label><input type="checkbox" data-f="warmup" ${a.warmup ? 'checked' : ''}> <b>Warm-up mode</b> — start at ~20 emails/day and grow about 35% a day. Strongly recommended for a new domain or account.</label>
-    <div class="two" style="margin-top:10px"><div class="field"><label>Emails per minute</label><input data-f="per_minute" type="number" min="1" value="${a.per_minute}"><div class="hint">Slower is safer. 20–60 is typical.</div></div><div class="field"><label>Daily limit <span class="hint">(0 = none)</span></label><input data-f="daily_limit" type="number" min="0" value="${a.daily_limit}"></div></div>
+    <div class="two" style="margin-top:10px"><div class="field"><label>Emails per minute</label><input data-f="per_minute" type="number" min="1" value="${a.per_minute || 30}"><div class="hint">Slower is safer. 20–60 is typical.</div></div><div class="field"><label>Daily limit <span class="hint">(0 = none)</span></label><input data-f="daily_limit" type="number" min="0" value="${a.daily_limit || 0}"></div></div>
     <div class="row"><button class="primary" id="a-ok">Save</button>${acc ? '<button class="danger" id="a-rm">Delete</button>' : ''}<button id="a-x">Cancel</button></div>`;
     $('#a-x', m.el).onclick = m.close;
     addPasswordToggles(m.el);
@@ -1772,7 +1982,7 @@ function accountModal(acc) {
       let t;
       try { t = await api('/accounts/' + saved.id + '/test', 'POST'); } catch (e) { t = { ok: false, message: e.message }; }
       window.__loadAlerts?.();
-      if (t.ok) { toast('✅ Saved — ' + t.message); m.close(); route(); }
+      if (t.ok) { toast('Saved. ' + t.message); m.close(); route(); }
       else { acc = saved; a._test = { msg: t.message, incoming: !!t.incoming_failed }; draw(); }
     });
     $('#a-rm', m.el)?.addEventListener('click', guard(async () => { if (confirm('Delete this account?')) { await api('/accounts/' + acc.id, 'DELETE'); m.close(); route(); } }));
@@ -1781,16 +1991,16 @@ function accountModal(acc) {
   const detect = async (email, silent) => {
     email = String(email || '').trim();
     if (!/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(email)) return toast('Type your full email address first, like you@example.com', true);
-    const out = $('#a-detect-res', m.el); if (out) out.textContent = '🔍 Looking up your provider… (can take a few seconds)';
+    const out = $('#a-detect-res', m.el); if (out) out.textContent = 'Looking up your provider… (can take a few seconds)';
     let r;
-    try { r = await api('/accounts/discover', 'POST', { email }); } catch (e) { a._found = '⚠ ' + esc(e.message); return draw(); }
+    try { r = await api('/accounts/discover', 'POST', { email }); } catch (e) { a._found = esc(e.message); return draw(); }
     collect(); a._det = email;
-    if (!r.ok) { a._found = '⚠ ' + esc(r.message); return draw(); }
+    if (!r.ok) { a._found = esc(r.message); return draw(); }
     const inc = r.incoming, dom = email.split('@')[1];
     Object.assign(a, { type: 'smtp', _p: 'detected', _hint: r.note || '', host: r.smtp.host, port: r.smtp.port, secure: +r.smtp.secure, user: r.username === 'local' ? email.split('@')[0] : email,
       from_email: a.from_email || email, imap_host: inc.host, imap_port: inc.port, imap_secure: +inc.secure, in_type: inc.type, _alt: r.alternatives });
     if (!a.name || Object.values(PRESETS).some((x) => x.name === a.name)) a.name = r.provider || dom;
-    a._found = `✅ <b>Found</b> via ${SRC[r.source]}${r.provider ? ' — ' + esc(r.provider) : ''}.<br>Sending: <code>${esc(r.smtp.host)}:${r.smtp.port}</code> ${r.smtp.secure ? 'SSL' : 'STARTTLS'} · Incoming (${inc.type.toUpperCase()}): <code>${esc(inc.host)}:${inc.port}</code>${inc.secure ? ' SSL' : ''}<br>Now enter your password below${r.note ? ' (see the note)' : ''}, then Save and press <b>Test</b>.`;
+    a._found = `<b>Found</b> via ${SRC[r.source]}${r.provider ? ' — ' + esc(r.provider) : ''}.<br>Sending: <code>${esc(r.smtp.host)}:${r.smtp.port}</code> ${r.smtp.secure ? 'SSL' : 'STARTTLS'} · Incoming (${inc.type.toUpperCase()}): <code>${esc(inc.host)}:${inc.port}</code>${inc.secure ? ' SSL' : ''}<br>Now enter your password below${r.note ? ' (see the note)' : ''}, then Save and press <b>Test</b>.`;
     draw();
   };
   const collect = () => $$('[data-f]', m.el).forEach((i) => { const k = i.dataset.f; a[k] = i.type === 'checkbox' ? +i.checked : i.type === 'number' ? Number(i.value) : i.value; });
@@ -1805,7 +2015,7 @@ function accountModal(acc) {
   draw();
   if (a._restored) {
     const note = document.createElement('div'); note.className = 'draft-note';
-    note.innerHTML = '<span>↩ Your earlier, unsaved changes were put back. Type the password again.</span><button type="button" class="small ghost">Start fresh</button>';
+    note.innerHTML = '<span>Your earlier, unsaved changes were put back. Type the password again.</span><button type="button" class="small ghost">Start fresh</button>';
     m.el.prepend(note);
     $('button', note).onclick = () => { store.set(DK, null); m.close(); accountModal(acc); };
   }
@@ -1816,21 +2026,24 @@ route();
 api('/security').then((sec) => {
   if (!sec.signed_in) return;
   window.__mpRole = sec.role || 'admin';
+  document.body.classList.toggle('is-operator', window.__mpRole === 'operator');   // hides what only the owner may do (.adm, in ds.css)
   if (window.__mpRole === 'operator') { const n = document.createElement('div'); n.className = 'hint'; n.style.cssText = 'margin:0 0 8px 6px'; n.textContent = 'Signed in as an operator. The admin manages sending accounts, security, hosting, backups and clients.'; $('.side-foot').before(n); }
-  const b = document.createElement('button'); b.className = 'small ghost'; b.textContent = '⎋ Sign out' + (sec.email ? ' (' + sec.email + ')' : ''); b.style.cssText = 'margin:0 0 8px 6px;text-align:left;white-space:normal';
+  const b = document.createElement('button'); b.id = 'signout-btn'; b.className = 'small ghost'; b.innerHTML = icon('logout') + esc('Sign out' + (sec.email ? ' (' + sec.email + ')' : '')); b.style.cssText = 'margin:0 0 8px 6px;text-align:left;white-space:normal';
   b.onclick = async () => { await fetch('/api/logout', { method: 'POST' }); location.href = '/login'; };
   $('.side-foot').before(b);
 }).catch(() => {});
 
 // ---- login-problem alerts (banner on every page + optional desktop notification)
 const seenAlerts = new Set();
-const pausedBar = (a) => `<div class="alert error"><span>⏸ <b>${esc(a.name)}</b> for this client. ${esc(a.message)}</span><span class="row" style="gap:8px"><a href="#/deliverability">Deliverability</a>${window.__mpRole === 'operator' ? '<span class="hint">Ask the admin to review and resume.</span>' : '<button data-resume>Resume sending</button>'}</span></div>`;
+const pausedBar = (a) => `<div class="alert error"><span>${icon('pause', 14)} <b>${esc(a.name)}</b> for this client. ${esc(a.message)}</span><span class="row" style="gap:8px"><a href="#/deliverability">Deliverability</a>${window.__mpRole === 'operator' ? '<span class="hint">Ask the admin to review and resume.</span>' : '<button data-resume>Resume sending</button>'}</span></div>`;
 async function loadAlerts() {
   let list;
   try { list = await api('/alerts'); } catch { return; }
+  alertList = list;
+  $('.bell-dot')?.remove(); if (list.length) $('.bell-wrap').insertAdjacentHTML('beforeend', `<span class="bell-dot">${list.length}</span>`);
   const bar = $('#alert-bar');
   const canAsk = 'Notification' in window && Notification.permission === 'default';
-  bar.innerHTML = list.map((a) => a.kind === 'sending_paused' ? pausedBar(a) : `<div class="alert ${a.level}"><span>${a.level === 'error' ? '⚠' : 'ℹ'} <b>${esc(a.name)}</b> — ${a.level === 'error' ? 'wrong username or password. Sending from this account is paused.' : esc(a.message)}</span><span class="row" style="gap:8px"><a href="#/settings/edit/${a.account_id}">Fix now</a>${canAsk && a.level === 'error' ? '<button data-notif>🔔 Desktop alerts</button>' : ''}</span></div>`).join('');
+  bar.innerHTML = list.map((a) => a.kind === 'sending_paused' ? pausedBar(a) : `<div class="alert ${a.level}"><span>${icon(a.level === 'error' ? 'alert' : 'info', 14)} <b>${esc(a.name)}</b> — ${a.level === 'error' ? 'wrong username or password. Sending from this account is paused.' : esc(a.message)}</span><span class="row" style="gap:8px"><a href="#/settings/edit/${a.account_id}">Fix now</a>${canAsk && a.level === 'error' ? `<button data-notif>${icon('bell', 14)} Desktop alerts</button>` : ''}</span></div>`).join('');
   $('[data-notif]', bar)?.addEventListener('click', async () => { await Notification.requestPermission(); loadAlerts(); });
   $('[data-resume]', bar)?.addEventListener('click', async () => {
     if (!confirm('Resume sending for this client?\n\nCheck the Deliverability page first. If the list is still bad, sending will pause again.')) return;
@@ -1840,7 +2053,7 @@ async function loadAlerts() {
     const key = a.account_id + a.level + (a.at || '');
     if (a.level === 'error' && a.kind !== 'sending_paused' && !seenAlerts.has(key)) {
       seenAlerts.add(key);
-      toast(`⚠ Wrong username or password for “${a.name}”`, true);
+      toast(`Wrong username or password for “${a.name}”`, true);
       if ('Notification' in window && Notification.permission === 'granted') new Notification('MailPilot: sign-in failed', { body: `Wrong username or password for “${a.name}”. Sending is paused until you fix it.` });
     }
   }

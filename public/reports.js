@@ -1,5 +1,6 @@
 // Reports: a client report you can tailor (sections, goals, colours), share, download and email, plus an overview of every client side by side.
-import { createMenu } from './ui.js';
+import { createMenu, skeleton } from './ui.js';
+import { icon } from './icons.js';
 
 export function initReports(h) {
   const { $, $$, esc, toast, guard, api, modal, main, store, views, nav, cache, dt, switchClient, route, ws, debounce } = h;
@@ -17,7 +18,7 @@ export function initReports(h) {
   const months = () => Array.from({ length: 12 }, (_, i) => { const d = new Date(new Date().getFullYear(), new Date().getMonth() - i, 1); return [`m:${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`, d.toLocaleDateString([], { month: 'long', year: 'numeric' })]; });
   const PERIODS = [['7', 'Last 7 days'], ['30', 'Last 30 days'], ['90', 'Last 90 days'], ['month', 'This month'], ['lastmonth', 'Last month'], ['quarter', 'This quarter'], ['lastquarter', 'Last quarter'], ['year', 'This year so far']];
   const csvDownload = (name, rows) => {
-    const q = (x) => '"' + String(x ?? '').replace(/"/g, '""') + '"';
+    const q = (x) => { const v = String(x ?? ''); return '"' + (/^[=+\-@\t\r]/.test(v) && !/^[+-]?[\d\s().%-]+$/.test(v) ? "'" + v : v).replace(/"/g, '""') + '"'; };
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + rows.map((r) => r.map(q).join(',')).join('\r\n')], { type: 'text/csv' })); a.download = name; document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
   };
   const slug = (s) => String(s || 'report').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase();
@@ -32,18 +33,16 @@ export function initReports(h) {
     const style = () => S.draft || rs.style;
     const compareOn = () => (S.compare === null ? style().compare !== false : S.compare);
 
-    main.innerHTML = `<div class="rp-noprint"><div class="row between"><div><h1>Reports</h1><p class="sub" id="rp-sub"></p></div>
-        <div class="seg" id="rp-scope" role="group" aria-label="What to show"><button data-s="client">This client</button><button data-s="all">All clients</button></div></div>
-      <div class="card rp-toolbar"><div class="row" style="gap:10px">
-        <div class="field" style="margin:0"><label>Period</label><select id="rp-range">${PERIODS.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}<optgroup label="A specific month">${months().map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</optgroup><option value="custom">Custom dates…</option></select></div>
+    main.innerHTML = `<div class="rp-noprint"><div class="page-head"><div><h1>Reports</h1><p class="sub" id="rp-sub"></p></div>
+        <div class="row"><button id="rp-cust-btn">${icon('settings')} Customise</button><button id="rp-share-btn" aria-haspopup="menu">${icon('link')} Share ${icon('chevronDown', 12)}</button><button class="primary" id="rp-dl-btn" aria-haspopup="menu">${icon('download')} Download ${icon('chevronDown', 12)}</button></div></div>
+      <div class="toolbar rp-toolbar"><div class="seg" id="rp-scope" role="group" aria-label="What to show"><button data-s="client">This client</button><button data-s="all">All clients</button></div>
+        <select id="rp-range" aria-label="Period">${PERIODS.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}<optgroup label="A specific month">${months().map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</optgroup><option value="custom">Custom dates…</option></select>
         <span id="rp-cust" class="row" hidden><input type="date" id="rp-from" aria-label="From"><span>to</span><input type="date" id="rp-to" aria-label="To"></span>
-        <div class="field" style="margin:0" id="rp-cmpw"><label>Compare</label><select id="rp-cmp"><option value="1">With the previous period</option><option value="0">No comparison</option></select></div>
-        <span class="grow"></span>
-        <button id="rp-cust-btn">🎛 Customise</button><button id="rp-share-btn">🔗 Share ▾</button><button class="primary" id="rp-dl-btn">⬇ Download ▾</button></div></div></div>
-      <div id="rp" class="rp">Loading…</div>`;
+        <span id="rp-cmpw"><select id="rp-cmp" aria-label="Comparison"><option value="1">Compare with previous period</option><option value="0">No comparison</option></select></span></div></div>
+      <div id="rp" class="rp">${skeleton(6)}</div>`;
     $('#rp-range').value = S.range; $('#rp-cmp').value = compareOn() ? '1' : '0';
     $('#rp-from').value = store.get('reportFrom', ''); $('#rp-to').value = store.get('reportTo', '');
-    const paintScope = () => { $$('#rp-scope button').forEach((b) => b.classList.toggle('on', b.dataset.s === S.scope)); $('#rp-sub').innerHTML = S.scope === 'all' ? 'Every active client side by side, for the same period.' : `A clear summary of results for <b>${esc(rs.client)}</b>, ready to share with them or save as a PDF.`; $('#rp-cmpw').hidden = S.scope === 'all'; $('#rp-cust-btn').hidden = S.scope === 'all'; };
+    const paintScope = () => { $$('#rp-scope button').forEach((b) => { b.classList.toggle('on', b.dataset.s === S.scope); b.setAttribute('aria-pressed', b.dataset.s === S.scope); }); $('#rp-sub').innerHTML = S.scope === 'all' ? 'Every active client side by side, for the same period.' : `A clear summary of results for <b>${esc(rs.client)}</b>, ready to share with them or save as a PDF.`; $('#rp-cmpw').hidden = S.scope === 'all'; $('#rp-cust-btn').hidden = S.scope === 'all'; };
 
     // ------------------------------------------------------------ which period
     const qs = () => {
@@ -65,21 +64,26 @@ export function initReports(h) {
       const val = (c) => ({ name: c.name.toLowerCase(), sent: c.current.sent, openRate: c.current.openRate, clickRate: c.current.clickRate, unsubRate: c.current.unsubRate, bounceRate: c.current.bounceRate, newContacts: c.list.newContacts, size: c.list.size });
       const rows = [...o.clients].sort((a, b) => { const x = val(a)[k.key], y = val(b)[k.key]; return (typeof x === 'string' ? x.localeCompare(y) : x - y) * k.dir; });
       const dl = (c, key, goodUp) => { const a = c.current[key], b = c.previous[key]; if (!c.previous.sent || Math.abs(a - b) < 0.0005) return ''; const up = a > b; return `<small class="rp-delta ${up === goodUp ? 'good' : 'bad'}">${up ? '▲' : '▼'} ${(Math.abs(a - b) * 100).toFixed(1)}</small>`; };
-      const goalDot = (c) => { const g = c.goals || {}, bad = [g.open_rate && c.current.openRate * 100 < g.open_rate, g.click_rate && c.current.clickRate * 100 < g.click_rate, g.max_unsub && c.current.unsubRate * 100 > g.max_unsub, g.max_bounce && c.current.bounceRate * 100 > g.max_bounce].filter(Boolean).length, any = Object.values(g).some(Boolean); return !any ? '<span class="rp-muted">no goals set</span>' : bad ? `<span class="rp-goal miss">${bad} goal${bad > 1 ? 's' : ''} missed</span>` : '<span class="rp-goal ok">on target ✓</span>'; };
+      const goalDot = (c) => { const g = c.goals || {}, bad = [g.open_rate && c.current.openRate * 100 < g.open_rate, g.click_rate && c.current.clickRate * 100 < g.click_rate, g.max_unsub && c.current.unsubRate * 100 > g.max_unsub, g.max_bounce && c.current.bounceRate * 100 > g.max_bounce].filter(Boolean).length, any = Object.values(g).some(Boolean); return !any ? '<span class="rp-muted">no goals set</span>' : bad ? `<span class="rp-goal miss">${bad} goal${bad > 1 ? 's' : ''} missed</span>` : '<span class="rp-goal ok">on target</span>'; };
       $('#rp').innerHTML = `<div class="rp-in"><header class="rp-head"><div><div class="rp-eyebrow">All clients</div><h1>Agency overview</h1><div class="rp-period">${new Date(o.range.from).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })} – ${new Date(o.range.to).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })} <span>· ${esc(o.label)}</span></div></div></header>
         <section class="rp-kpis"><div class="rp-kpi"><span>Emails sent</span><b>${num(t.sent)}</b><small>${o.clients.length} clients</small></div><div class="rp-kpi"><span>Open rate</span><b>${pct(t.openRate)}</b><small>${num(t.opens)} opened</small></div><div class="rp-kpi"><span>Click rate</span><b>${pct(t.clickRate)}</b><small>${num(t.clicks)} clicked</small></div><div class="rp-kpi"><span>Subscribers</span><b>${num(t.subscribers)}</b><small>+${num(t.newContacts)} new</small></div><div class="rp-kpi"><span>Unsubscribes</span><b>${num(t.unsubs)}</b><small>${pct(t.unsubRate)}</small></div><div class="rp-kpi"><span>Bounce rate</span><b>${pct(t.bounceRate)}</b><small>${num(t.bounced)} bounced</small></div></section>
-        <section class="rp-card"><h2>By client</h2><div class="rp-scroll"><table class="rp-table"><thead><tr><th class="sortable" data-os="name">Client${arrow('name')}</th><th class="n sortable" data-os="sent">Sent${arrow('sent')}</th><th class="n sortable" data-os="openRate">Opened${arrow('openRate')}</th><th class="n sortable" data-os="clickRate">Clicked${arrow('clickRate')}</th><th class="n sortable" data-os="unsubRate">Unsubscribed${arrow('unsubRate')}</th><th class="n sortable" data-os="bounceRate">Bounced${arrow('bounceRate')}</th><th class="n sortable" data-os="size">Subscribers${arrow('size')}</th><th>Goals</th><th></th></tr></thead><tbody>
+        <section class="rp-card"><h2>By client</h2><div class="rp-scroll"><table class="rp-table"><thead><tr><th class="sortable" tabindex="0" data-os="name">Client${arrow('name')}</th><th class="n sortable" tabindex="0" data-os="sent">Sent${arrow('sent')}</th><th class="n sortable" tabindex="0" data-os="openRate">Opened${arrow('openRate')}</th><th class="n sortable" tabindex="0" data-os="clickRate">Clicked${arrow('clickRate')}</th><th class="n sortable" tabindex="0" data-os="unsubRate">Unsubscribed${arrow('unsubRate')}</th><th class="n sortable" tabindex="0" data-os="bounceRate">Bounced${arrow('bounceRate')}</th><th class="n sortable" tabindex="0" data-os="size">Subscribers${arrow('size')}</th><th>Goals</th><th></th></tr></thead><tbody>
         ${rows.map((c) => `<tr><td><i class="ws-dot" style="background:${esc(c.color)}"></i> <b>${esc(c.name)}</b>${String(c.id) === String(ws()) ? ' <small>(current)</small>' : ''}</td><td class="n">${num(c.current.sent)}</td><td class="n"><b>${c.current.sent ? pct(c.current.openRate) : '—'}</b> ${dl(c, 'openRate', true)}</td><td class="n"><b>${c.current.sent ? pct(c.current.clickRate) : '—'}</b> ${dl(c, 'clickRate', true)}</td><td class="n">${c.current.sent ? pct(c.current.unsubRate) : '—'}</td><td class="n">${c.current.sent ? pct(c.current.bounceRate) : '—'}</td><td class="n">${num(c.list.size)} <small>+${num(c.list.newContacts)}</small></td><td>${c.current.sent ? goalDot(c) : ''}</td><td class="rp-noprint"><button class="small" data-open="${c.id}">Open report</button></td></tr>`).join('')}</tbody></table></div></section>
         <footer class="rp-foot">Each client's numbers are separate: this page only lines up their totals. Goals are the ones set in each client's report settings. Rates are based on emails sent in the period.</footer></div>`;
     };
 
     const load = guard(async () => {
       S.range = $('#rp-range').value; store.set('reportRange', S.range);
-      const q = qs(); if (!q) { $('#rp').innerHTML = '<p class="rp-muted">Choose a start and end date.</p>'; return; }
-      $('#rp').innerHTML = '<p class="rp-muted">Loading…</p>';
-      if (S.scope === 'all') { const d = await api('/report/overview?' + q); if (my !== nav()) return; S.ov = d; drawAll(); return; }
-      const d = await api('/report?' + q); if (my !== nav()) return;
-      S.data = d; draw();
+      const q = qs(); if (!q) { $('#rp').innerHTML = `<div class="empty">${icon('calendar', 28)}<p>Choose a start and end date.</p></div>`; return; }
+      $('#rp').innerHTML = skeleton(6);
+      try {
+        if (S.scope === 'all') { const d = await api('/report/overview?' + q); if (my !== nav()) return; S.ov = d; drawAll(); return; }
+        const d = await api('/report?' + q); if (my !== nav()) return;
+        S.data = d; draw();
+      } catch (e) {
+        if (my !== nav()) return;
+        $('#rp').innerHTML = `<div class="card state-error" role="alert"><h2>${icon('alert')} This report could not load</h2><p>${esc(e.message)}</p><button id="rp-retry">${icon('refresh')} Try again</button></div>`; $('#rp-retry').onclick = load;
+      }
     });
     paintScope();
     $('#rp-scope').onclick = (e) => { const b = e.target.closest('[data-s]'); if (!b) return; S.scope = b.dataset.s; store.set('reportScope', S.scope); paintScope(); load(); };
@@ -90,18 +94,18 @@ export function initReports(h) {
       const os = e.target.closest('th[data-os]'); if (os) { const k = os.dataset.os; S.ovSort = { key: k, dir: S.ovSort.key === k ? -S.ovSort.dir : (k === 'name' ? 1 : -1) }; return drawAll(); }
       const op = e.target.closest('[data-open]'); if (op) { if (String(op.dataset.open) === String(ws())) { S.scope = 'client'; store.set('reportScope', 'client'); paintScope(); return load(); } try { sessionStorage.setItem('mp_goto', '#/reports'); store.set('reportScope', 'client'); } catch { /* it still opens */ } switchClient(op.dataset.open); }
     });
-    $('#rp').addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('th[data-sort]')) { e.preventDefault(); e.target.click(); } });
+    $('#rp').addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('th[data-sort], th[data-os]')) { e.preventDefault(); e.target.click(); } });
 
     // ------------------------------------------------------------ download
     const kpiRows = () => { const c = S.data.current, p = S.data.previous; return [['Metric', 'This period', 'Previous period'], ['Emails sent', c.sent, p.sent], ['Delivered', c.delivered, p.delivered], ['Opened', c.opens, p.opens], ['Open rate %', (c.openRate * 100).toFixed(1), (p.openRate * 100).toFixed(1)], ['Clicked', c.clicks, p.clicks], ['Click rate %', (c.clickRate * 100).toFixed(1), (p.clickRate * 100).toFixed(1)], ['Unsubscribed', c.unsubs, p.unsubs], ['Bounced', c.bounced, p.bounced], ['Subscribers now', S.data.list.size, ''], ['New contacts', S.data.list.newContacts, '']]; };
     $('#rp-dl-btn').onclick = (e) => {
       e.stopPropagation();
-      if (S.scope === 'all') return menu(e.currentTarget, [['🖨 Print or save as PDF', () => print()], ['⬇ Overview (CSV)', () => { const o = S.ov; if (!o) return; csvDownload(`all-clients-${ymd(new Date(o.range.from))}.csv`, [['Client', 'Sent', 'Delivered', 'Opened', 'Open rate %', 'Clicked', 'Click rate %', 'Unsubscribed', 'Bounced', 'Subscribers', 'New contacts'], ...o.clients.map((c) => [c.name, c.current.sent, c.current.delivered, c.current.opens, (c.current.openRate * 100).toFixed(1), c.current.clicks, (c.current.clickRate * 100).toFixed(1), c.current.unsubs, c.current.bounced, c.list.size, c.list.newContacts])]); }]]);
-      menu(e.currentTarget, [['🖨 Print or save as PDF', () => print()], ['⬇ Campaigns (CSV)', () => { const d = S.data; if (!d) return; csvDownload(`${slug(rs.client)}-campaigns-${ymd(new Date(d.range.from))}.csv`, [['Campaign', 'Subject', 'Sent', 'Delivered', 'Bounced', 'Opened', 'Clicked', 'Unsubscribed', 'Open rate %', 'Click rate %'], ...d.campaigns.map((c) => [c.name, c.subject, ymd(new Date(c.sent_at)), c.delivered, c.bounced, c.opens, c.clicks, c.unsubs, (c.openRate * 100).toFixed(1), (c.clickRate * 100).toFixed(1)])]); }], ['⬇ Key numbers (CSV)', () => { if (S.data) csvDownload(`${slug(rs.client)}-summary-${ymd(new Date(S.data.range.from))}.csv`, kpiRows()); }]]);
+      if (S.scope === 'all') return menu(e.currentTarget, [['Print or save as PDF', () => print()], ['Overview (CSV)', () => { const o = S.ov; if (!o) return; csvDownload(`all-clients-${ymd(new Date(o.range.from))}.csv`, [['Client', 'Sent', 'Delivered', 'Opened', 'Open rate %', 'Clicked', 'Click rate %', 'Unsubscribed', 'Bounced', 'Subscribers', 'New contacts'], ...o.clients.map((c) => [c.name, c.current.sent, c.current.delivered, c.current.opens, (c.current.openRate * 100).toFixed(1), c.current.clicks, (c.current.clickRate * 100).toFixed(1), c.current.unsubs, c.current.bounced, c.list.size, c.list.newContacts])]); }]]);
+      menu(e.currentTarget, [['Print or save as PDF', () => print()], ['Campaigns (CSV)', () => { const d = S.data; if (!d) return; csvDownload(`${slug(rs.client)}-campaigns-${ymd(new Date(d.range.from))}.csv`, [['Campaign', 'Subject', 'Sent', 'Delivered', 'Bounced', 'Opened', 'Clicked', 'Unsubscribed', 'Open rate %', 'Click rate %'], ...d.campaigns.map((c) => [c.name, c.subject, ymd(new Date(c.sent_at)), c.delivered, c.bounced, c.opens, c.clicks, c.unsubs, (c.openRate * 100).toFixed(1), (c.clickRate * 100).toFixed(1)])]); }], ['Key numbers (CSV)', () => { if (S.data) csvDownload(`${slug(rs.client)}-summary-${ymd(new Date(S.data.range.from))}.csv`, kpiRows()); }]]);
     };
 
     // ------------------------------------------------------------ share and deliver
-    $('#rp-share-btn').onclick = (e) => { e.stopPropagation(); menu(e.currentTarget, [['🔗 Private report link…', () => linkModal()], ['🌐 Client portal…', () => portalModal()], ['📧 Email the report automatically…', () => emailModal()]]); };
+    $('#rp-share-btn').onclick = (e) => { e.stopPropagation(); menu(e.currentTarget, [[`${icon('link')} Private report link…`, () => linkModal()], [`${icon('external')} Client portal…`, () => portalModal()], [`${icon('mail')} Email the report automatically…`, () => emailModal()]]); };
     const copy = async (t) => { try { await navigator.clipboard.writeText(t); toast('Link copied'); } catch { toast('Select the link and press Ctrl+C.', true); } };
     const local = (u) => /localhost|127\.0\.0\.1/.test(u);
     function linkModal() {
@@ -110,9 +114,9 @@ export function initReports(h) {
         m.el.innerHTML = `<h2>Private report link for ${esc(rs.client)}</h2><p>A page with this report that ${esc(rs.client)} can open without a password. It shows totals only (never anyone’s email address) and they cannot change anything. Switch it off any time.</p>
           ${l.enabled ? `<div class="field"><label>Link</label><div class="row"><input id="sh-url" readonly value="${esc(l.url)}" style="flex:1;min-width:220px"><button class="primary" id="sh-copy">Copy</button><a class="btn" href="${esc(l.url)}" target="_blank" rel="noopener">Open</a></div></div>
             ${l.expired ? '<p style="color:var(--err)"><b>This link has expired.</b> Choose a new expiry below to turn it back on.</p>' : ''}
-            ${local(l.url) ? '<p class="hint" style="color:var(--warn)">⚠ This link only works on this computer for now. Set your public web address in Settings so your client can open it.</p>' : ''}
+            ${local(l.url) ? `<p class="hint" style="color:var(--warn)">${icon('alert', 14)} This link only works on this computer for now. Set your public web address in Settings so your client can open it.</p>` : ''}
             <div class="field"><label>Link stops working</label><select id="sh-exp">${[[0, 'Never'], [7, 'In 7 days'], [30, 'In 30 days'], [90, 'In 90 days'], [365, 'In a year']].map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select><div class="hint">${l.expires_at ? (l.expired ? 'Expired on ' : 'Stops working on ') + esc(new Date(l.expires_at).toLocaleDateString([], { day: 'numeric', month: 'long', year: 'numeric' })) + (left > 0 ? ` (${left} day${left === 1 ? '' : 's'} left)` : '') : 'It stays active until you turn it off.'}</div></div>
-            <div class="card" style="background:var(--bg)"><b>${l.views}</b> time${l.views === 1 ? '' : 's'} opened${l.last_view ? ` · last opened ${esc(dt(l.last_view))}` : ' · not opened yet'}</div>
+            <div class="rp-views"><b>${l.views}</b> time${l.views === 1 ? '' : 's'} opened${l.last_view ? ` · last opened ${esc(dt(l.last_view))}` : ' · not opened yet'}</div>
             <div class="row" style="margin-top:12px"><button id="sh-renew">Make a new link</button><button class="danger" id="sh-off">Turn off</button><button id="sh-x">Close</button></div><p class="hint">“Make a new link” stops the old one and resets the count. What the client sees (sections, period options) is set in <b>Customise</b>.</p>`
           : '<div class="row"><button class="primary" id="sh-on">Create private link</button><button id="sh-x">Close</button></div>'}`;
         $('#sh-x', m.el).onclick = m.close; $('#sh-copy', m.el)?.addEventListener('click', () => copy(l.url));
@@ -127,7 +131,7 @@ export function initReports(h) {
       const m = modal(''), draw = (link) => {
         m.el.innerHTML = `<h2>Client portal for ${esc(rs.client)}</h2><p>One private page where ${esc(rs.client)} can see <b>what is waiting for their approval</b>, <b>what is coming up</b>, <b>what was sent recently</b> and the headline results. They need no password. It shows totals only, never anyone’s email address, and it is read-only.</p>
           ${link.enabled ? `<div class="field"><label>Private portal link</label><div class="row"><input id="po-url" readonly value="${esc(link.url)}" style="flex:1;min-width:220px"><button class="primary" id="po-copy">Copy</button><a class="btn" href="${esc(link.url)}" target="_blank" rel="noopener">Open</a></div></div>
-            ${local(link.url) ? '<p class="hint" style="color:var(--warn)">⚠ This link only works on this computer for now.</p>' : ''}<div class="row"><button id="po-renew">Make a new link</button><button class="danger" id="po-off">Turn off</button><button id="po-x">Close</button></div>` : '<div class="row"><button class="primary" id="po-on">Create private link</button><button id="po-x">Close</button></div>'}`;
+            ${local(link.url) ? `<p class="hint" style="color:var(--warn)">${icon('alert', 14)} This link only works on this computer for now.</p>` : ''}<div class="row"><button id="po-renew">Make a new link</button><button class="danger" id="po-off">Turn off</button><button id="po-x">Close</button></div>` : '<div class="row"><button class="primary" id="po-on">Create private link</button><button id="po-x">Close</button></div>'}`;
         $('#po-x', m.el).onclick = m.close; $('#po-copy', m.el)?.addEventListener('click', () => copy(link.url));
         $('#po-on', m.el)?.addEventListener('click', guard(async () => draw(await api('/portal', 'POST', { action: 'create' }))));
         $('#po-renew', m.el)?.addEventListener('click', guard(async () => { if (confirm('The old link will stop working. Continue?')) draw(await api('/portal', 'POST', { action: 'renew' })); }));
@@ -137,9 +141,9 @@ export function initReports(h) {
     }
     function emailModal() {
       const WD = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'], real = cache.accounts.filter((a) => a.type !== 'sink');
-      const m = modal(`<h2>📧 Email this report automatically</h2><p class="hint" style="margin-top:-6px">${esc(rs.client)}'s contacts get their own copy, with a button that opens the full report online.</p>
+      const m = modal(`<h2>Email this report automatically</h2><p class="hint" style="margin-top:-6px">${esc(rs.client)}'s contacts get their own copy, with a button that opens the full report online.</p>
         <label class="mx-opt"><input type="checkbox" id="sc-on"> <b>Send it automatically</b></label>
-        <div class="row" style="margin:10px 0"><select id="sc-freq" style="width:auto"><option value="monthly">Every month</option><option value="weekly">Every week</option></select><select id="sc-day" style="width:auto"></select><span class="hint" id="sc-what"></span></div>
+        <div class="row" style="margin:10px 0"><select id="sc-freq" aria-label="How often" style="width:auto"><option value="monthly">Every month</option><option value="weekly">Every week</option></select><select id="sc-day" aria-label="Which day" style="width:auto"></select><span class="hint" id="sc-what"></span></div>
         <div class="field"><label>Send to <span class="hint">(up to 10 addresses, separated by commas)</span></label><input id="sc-to" data-nodraft placeholder="owner@client.com, finance@client.com"></div>
         <div class="field"><label>Send from</label><select id="sc-acc" data-nodraft>${real.length ? '' : '<option value="">— add a real sending account in Settings —</option>'}${real.map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></div>
         <label class="mx-opt"><input type="checkbox" id="sc-link" checked> Include a button that opens the full report online</label>
@@ -179,8 +183,8 @@ export function initReports(h) {
           <label class="mx-opt"><input type="checkbox" data-o="allow_period" ${D.allow_period !== false ? 'checked' : ''}> Let ${esc(rs.client)} choose the period on their private link</label>
           <div class="field"><label>Period shown on the private link ${D.allow_period !== false ? '(to start with)' : ''}</label><select data-d="default_range">${[['30', 'Last 30 days'], ['7', 'Last 7 days'], ['90', 'Last 90 days'], ['month', 'This month'], ['lastmonth', 'Last month'], ['quarter', 'This quarter'], ['lastquarter', 'Last quarter'], ['year', 'This year so far']].map(([v, t]) => `<option value="${v}" ${D.default_range === v ? 'selected' : ''}>${t}</option>`).join('')}</select></div>`,
       };
-      const paint = () => { el.innerHTML = `<div class="rp-dh"><b>🎛 Customise this report</b><button class="small ghost" id="dr-x" aria-label="Close">✕</button></div><div class="tabs" id="dr-tabs">${[['look', 'Look'], ['sections', 'Sections'], ['goals', 'Goals'], ['note', 'Note'], ['options', 'Options']].map(([k, l]) => `<button class="tab ${k === tab ? 'on' : ''}" data-t="${k}">${l}</button>`).join('')}</div><div class="rp-db">${panes[tab]()}</div><div class="rp-df"><button class="primary" id="dr-save">Save</button><button id="dr-cancel">Cancel</button><span class="hint">Changes show in the report as you make them.</span></div>`; };
-      const close = () => { el.remove(); S.draft = null; document.removeEventListener('keydown', onKey, true); draw(); };
+      const paint = () => { el.innerHTML = `<div class="rp-dh"><b>Customise this report</b><button class="small ghost icon" id="dr-x">${icon('x', 16, 'Close')}</button></div><div class="tabs" id="dr-tabs">${[['look', 'Look'], ['sections', 'Sections'], ['goals', 'Goals'], ['note', 'Note'], ['options', 'Options']].map(([k, l]) => `<button class="tab ${k === tab ? 'on' : ''}" data-t="${k}">${l}</button>`).join('')}</div><div class="rp-db">${panes[tab]()}</div><div class="rp-df"><button class="primary" id="dr-save">Save</button><button id="dr-cancel">Cancel</button><span class="hint">Changes show in the report as you make them.</span></div>`; };
+      const close = () => { el.remove(); S.draft = null; document.removeEventListener('keydown', onKey, true); draw(); $('#rp-cust-btn')?.focus(); };
       const onKey = (e) => { if (e.key === 'Escape' && !document.querySelector('#modal-root .modal')) { e.preventDefault(); close(); } };
       document.addEventListener('keydown', onKey, true);
       el.addEventListener('click', guard(async (e) => {
@@ -203,7 +207,9 @@ export function initReports(h) {
         draw();
       });
       const paintSw = () => { $$('[data-sw]', el).forEach((s) => s.classList.toggle('on', (s.dataset.sw || '') === (D.accent || ''))); };
-      document.body.append(el); paint();
+      document.body.append(el); paint(); $('#dr-x', el)?.focus();
+      // leaving the page takes the panel with it
+      window.__viewCleanup = () => { el.remove(); S.draft = null; document.removeEventListener('keydown', onKey, true); };
     }
     $('#rp-cust-btn').onclick = drawer;
     await load();

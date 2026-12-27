@@ -2,11 +2,13 @@
 // The older cards (accounts, security, Google sign-in, connections, hosting…) are sorted into the groups; new cards add notifications,
 // campaign defaults, appearance, privacy and help.
 
+import { icon } from './icons.js';
+
 export function initSettings(h) {
   const { $, $$, esc, toast, guard, api, main, store, cache, dt, route, go, applyTheme, getTheme } = h;
 
-  const CATS = [['general', '🏷', 'General', 'Your details, alerts and look'], ['sending', '📮', 'Sending', 'Accounts and defaults for new campaigns'], ['security', '🔒', 'Security & access', 'Passwords and sign-in'], ['connect', '🔌', 'Integrations', 'AI, API keys, webhooks and bounce reports'],
-    ['data', '🌍', 'Data & privacy', 'Locations, tracking and your data'], ['hosting', '☁️', 'Hosting & backup', 'Going online and backups'], ['help', '❓', 'Help & about', 'Shortcuts, tour and diagnostics']];
+  const CATS = [['general', 'settings', 'General', 'Your details, alerts and look'], ['sending', 'send', 'Sending', 'Sending accounts, defaults for new campaigns and bounce reports'], ['security', 'deliverability', 'Security & access', 'Passwords, sign-in, operators and the activity log'], ['connect', 'key', 'Integrations', 'AI, API keys and webhooks'],
+    ['data', 'eye', 'Data & privacy', 'Locations, tracking and signup protection'], ['hosting', 'external', 'Hosting & backup', 'Going online, backups and running in the background'], ['help', 'help', 'Help & about', 'Shortcuts, tour and diagnostics']];
   // which group each card belongs to, and the order inside the page
   const PLACE = [['Language of public pages', 'general'], ['Look of public pages', 'general'], ['Compliance & tracking', 'general'], ['Email header & footer', 'general'], ['Notifications', 'general'], ['Appearance', 'general'], ['Sending accounts', 'sending'], ['Campaign defaults', 'sending'], ['Web version and public archive', 'sending'], ['Copy to the client (Bcc)', 'sending'], ['Bounce & complaint webhooks', 'sending'],
     ['Security', 'security'], ['Sign in with Google', 'security'], ['Two-step sign-in', 'security'], ['Operators (limited access)', 'security'], ['Activity log', 'security'], ['AI writing help', 'connect'], ['Connect other tools', 'connect'], ['Privacy & tracking', 'data'], ['Signup protection and privacy', 'data'], ['Locations', 'data'], ['Go online (hosting)', 'hosting'], ['Run in the background (Windows)', 'hosting'],
@@ -23,13 +25,14 @@ export function initSettings(h) {
 
   // ---------------------------------------------------------------- the new cards
   async function notificationsCard() {
+    if ((await api('/security')).role === 'operator') return document.createElement('template'); // where alerts go is the owner's choice
     const n = await api('/notifications'), el = card('Notifications', '');
     const KINDS = [['login', 'A sending account cannot sign in', 'The wrong password stops your campaigns, so you will want to know at once.'], ['approval', 'A client answers an approval request', 'They approved, or asked for changes.'], ['paused', 'A campaign pauses itself', 'Too many bounces or spam complaints (see Deliverability).'], ['finished', 'A campaign finishes sending', 'A short summary: how many were sent and how many bounced.']];
     el.insertAdjacentHTML('beforeend', `<p class="hint" style="margin-top:-6px">MailPilot emails you from one of this client’s working sending accounts.</p>
       <div class="field"><label>Email me at</label><input id="nt-to" data-nodraft value="${esc(n.alert_email)}" placeholder="you@example.com" maxlength="120"></div>
       ${KINDS.map(([k, t, d]) => `<label class="mx-opt" style="align-items:flex-start"><input type="checkbox" data-k="${k}" ${n.kinds[k] ? 'checked' : ''}><span><b>${t}</b><br><small class="hint">${d}</small></span></label>`).join('')}
       <p class="hint">New entries on a signup form are set per form (in the form’s Alerts section).</p>
-      <div class="row"><button class="primary" id="nt-save">Save</button><button id="nt-test">Send a test alert</button><span class="hint" id="nt-st"></span></div>`);
+      <div class="row"><button class="primary" id="nt-save">Save</button><button id="nt-test">Send a test alert</button><span class="hint" id="nt-st" role="status"></span></div>`);
     const body = () => ({ alert_email: $('#nt-to', el).value, kinds: Object.fromEntries($$('[data-k]', el).map((c) => [c.dataset.k, c.checked])) });
     $('#nt-save', el).onclick = guard(async () => { await api('/notifications', 'PUT', body()); toast('Saved'); });
     $('#nt-test', el).onclick = guard(async () => { await api('/notifications', 'PUT', body()); $('#nt-st', el).textContent = 'Sending…'; const r = await api('/notifications/test', 'POST'); $('#nt-st', el).textContent = ''; toast(r.message, !r.ok); });
@@ -52,6 +55,7 @@ export function initSettings(h) {
     return el;
   }
   async function bccCard() {
+    if ((await api('/security')).role === 'operator') return document.createElement('template'); // the admin's to set
     const b = await api('/bcc'), el = card('Copy to the client (Bcc)', '');
     el.insertAdjacentHTML('beforeend', `<p class="hint" style="margin-top:-6px">Send the client a hidden copy (Bcc) of the emails you send for them, so they can see exactly what went out. Recipients never see these addresses.</p>
       <label class="mx-opt"><input type="checkbox" id="bc-on" ${b.enabled ? 'checked' : ''}> <b>Bcc the client on emails I send</b></label>
@@ -62,10 +66,10 @@ export function initSettings(h) {
         <label class="mx-opt"><input type="checkbox" id="bc-c" ${b.campaigns ? 'checked' : ''}> Campaigns</label>
         <label class="mx-opt"><input type="checkbox" id="bc-a" ${b.automations ? 'checked' : ''}> Automations</label>
         <p class="hint">Good to know: a copy is the exact email sent to that person, including their own unsubscribe link, so ask the client not to click it. “Every email” doubles your sending count and uses up your daily limit faster; “first few” is usually enough as proof. Personal replies and form confirmations are not copied.</p>
-        ${b.last_error ? `<p class="hint" style="color:#b91c1c">The last copy was refused (${esc(b.last_error.message)}), so that email went out without it. Check the address.</p>` : ''}
+        ${b.last_error ? `<p class="hint st-err">The last copy was refused (${esc(b.last_error.message)}), so that email went out without it. Check the address.</p>` : ''}
       </div>
       <div class="row"><button class="primary" id="bc-save">Save</button></div>`);
-    const dim = () => { $('#bc-body', el).style.opacity = $('#bc-on', el).checked ? '' : '.5'; };
+    const dim = () => { $('#bc-body', el).style.opacity = $('#bc-on', el).checked ? '' : '.8'; };
     $('#bc-on', el).onchange = dim; dim();
     $('#bc-sc', el).onchange = (e) => { $('#bc-sw', el).hidden = e.target.value !== 'sample'; };
     $('#bc-save', el).onclick = guard(async () => { await api('/bcc', 'PUT', { enabled: $('#bc-on', el).checked, emails: $('#bc-to', el).value, scope: $('#bc-sc', el).value, sample: +$('#bc-n', el).value, campaigns: $('#bc-c', el).checked, automations: $('#bc-a', el).checked }); toast('Saved'); });
@@ -113,7 +117,7 @@ export function initSettings(h) {
     const SW = [['website', 'Website', 'https://yourbusiness.com'], ['facebook', 'Facebook', 'https://facebook.com/yourpage'], ['instagram', 'Instagram', 'https://instagram.com/yourhandle'], ['x', 'X', 'https://x.com/yourhandle'], ['linkedin', 'LinkedIn', 'https://linkedin.com/company/you'], ['youtube', 'YouTube', 'https://youtube.com/@you'], ['tiktok', 'TikTok', 'https://tiktok.com/@you'], ['whatsapp', 'WhatsApp', 'https://wa.me/234…']];
     const M = { header: { mode: H.mode, html: H.html, image_path: H.image_path, image_url: H.image_url, image_alt: H.image_alt, image_link: H.image_link, image_width: H.image_width, info: null }, footer: { mode: F.mode, html: F.html, image_path: F.image_path, image_url: F.image_url, image_alt: F.image_alt, image_link: F.image_link, image_width: F.image_width, info: null } };
     const REC = { header: 'about <b>1200 × 250 px</b> (it is shown 600 px wide, so this stays sharp on phones)', footer: 'about <b>1200 × 300 px</b> (it is shown 600 px wide, so this stays sharp on phones)' };
-    const modes = (k, simple) => `<div class="seg st-mode" data-k="${k}" role="group" aria-label="How to build the ${k}">${[['built', simple], ['html', '</> Your own HTML'], ['image', '🖼 Upload a picture']].map(([v, l]) => `<button type="button" data-m="${v}" class="${M[k].mode === v ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+    const modes = (k, simple) => `<div class="seg st-mode" data-k="${k}" role="group" aria-label="How to build the ${k}">${[['built', simple], ['html', `${icon('code', 14)} Your own HTML`], ['image', `${icon('image', 14)} Upload a picture`]].map(([v, l]) => `<button type="button" data-m="${v}" class="${M[k].mode === v ? 'on' : ''}">${l}</button>`).join('')}</div>`;
     const imgPane = (k) => `<div class="st-img" data-k="${k}"><p class="hint" style="margin:0 0 8px">Use a picture that is ${REC[k]}. PNG, JPG, GIF or WebP, ideally under 200 KB. It is saved on this server and linked from your emails, so it needs your public address to show for recipients.</p>
       <div class="row" style="gap:8px;align-items:center"><input type="file" accept="image/png,image/jpeg,image/gif,image/webp" data-up="${k}"><button class="small ghost" type="button" data-rmimg="${k}" ${M[k].image_url ? '' : 'hidden'}>Remove picture</button></div>
       <div class="st-imgnote" data-note="${k}"></div><div data-thumb="${k}" style="margin:8px 0"></div>
@@ -122,23 +126,23 @@ export function initSettings(h) {
     const htmlPane = (k) => `<div class="st-html" data-k="${k}"><p class="hint" style="margin:0 0 6px">Paste the HTML for the ${k}. Use simple, email-safe HTML (tables, inline styles; images need full web addresses). Scripts are removed. You can use tags like <code>{{first_name|there}}</code>${k === 'footer' ? ' and <code>{{unsubscribe_url}}</code> (if you include the unsubscribe link yourself, no second one is added)' : ''}.</p><textarea data-ht="${k}" data-nodraft rows="8" spellcheck="false" style="font-family:ui-monospace,Consolas,monospace;font-size:13px" placeholder="${k === 'footer' ? '<p style=&quot;text-align:center;font-size:12px&quot;>Thanks for reading!<br><a href=&quot;{{unsubscribe_url}}&quot;>Unsubscribe</a></p>' : '<div style=&quot;text-align:center&quot;>…</div>'}">${esc(M[k].html)}</textarea>${k === 'footer' ? '<div class="row" style="margin-top:6px"><button class="small" type="button" data-insunsub>Insert the unsubscribe link</button></div>' : ''}</div>`;
     el.insertAdjacentHTML('beforeend', `<p class="hint" style="margin-top:-6px">What goes at the top and the bottom of your emails. Each part can be switched on or off here for all emails, and again for each campaign while you write it. Build each one the simple way, with your own HTML, or with a picture you upload.</p>
       <div class="st-sub"><label class="mx-opt"><input type="checkbox" id="fh-on" ${H.enabled ? 'checked' : ''}> <b>Header</b> <small class="hint" id="fh-hint"></small></label>
-        <div id="fh-body">${modes('header', '✨ Logo and text')}
+        <div id="fh-body">${modes('header', 'Logo and text')}
           <div class="st-pane" data-k="header" data-m="built"><div class="two"><div class="field"><label>Logo</label><label class="mx-opt" style="margin:0"><input type="checkbox" id="fh-lg" ${H.show_logo ? 'checked' : ''}> Show my logo ${brand.logo_url ? '<small class="hint">(from your brand)</small>' : '<small class="hint">(add one below, or in Templates → Your brand)</small>'}</label></div>
             <div class="field"><label>Logo address <span class="hint">(optional, replaces the brand logo)</span></label><input id="fh-lu" data-nodraft maxlength="300" value="${esc(H.logo_url)}" placeholder="https://yoursite.com/logo.png"></div></div>
           <label class="mx-opt"><input type="checkbox" id="fh-nm" ${H.show_name ? 'checked' : ''}> Show my business name when there is no logo <small class="hint">(${brand.name ? esc(brand.name) : 'set it in Templates → Your brand'})</small></label>
           <div class="field"><label>Tagline <span class="hint">(optional)</span></label><input id="fh-tg" data-nodraft maxlength="120" value="${esc(H.tagline)}" placeholder="e.g. Fresh bread, delivered daily"></div>
           <div class="two"><div class="field"><label>Alignment</label><select id="fh-al" data-nodraft><option value="center" ${H.align === 'center' ? 'selected' : ''}>Centred</option><option value="left" ${H.align === 'left' ? 'selected' : ''}>Left</option></select></div><div class="field"><label>Text colour</label><input type="color" id="fh-co" data-nodraft value="${esc(H.color)}" style="width:64px;height:36px;padding:2px"></div></div>
-          <div class="row" style="gap:14px"><label class="mx-opt" style="margin:0"><input type="checkbox" id="fh-bgon" ${H.bg ? 'checked' : ''}> Background colour</label><input type="color" id="fh-bg" data-nodraft value="${esc(H.bg || '#f3f4f6')}" style="width:64px;height:34px;padding:2px"><label class="mx-opt" style="margin:0"><input type="checkbox" id="fh-dv" ${H.divider ? 'checked' : ''}> Line under it</label></div></div>
+          <div class="row" style="gap:14px"><label class="mx-opt" style="margin:0"><input type="checkbox" id="fh-bgon" ${H.bg ? 'checked' : ''}> Background colour</label><input type="color" id="fh-bg" aria-label="Header background colour" data-nodraft value="${esc(H.bg || '#f3f4f6')}" style="width:64px;height:34px;padding:2px"><label class="mx-opt" style="margin:0"><input type="checkbox" id="fh-dv" ${H.divider ? 'checked' : ''}> Line under it</label></div></div>
           <div class="st-pane" data-k="header" data-m="html">${htmlPane('header')}</div><div class="st-pane" data-k="header" data-m="image">${imgPane('header')}</div></div></div>
       <div class="st-sub"><label class="mx-opt"><input type="checkbox" id="ff-on" ${F.enabled ? 'checked' : ''}> <b>Footer details</b> <small class="hint" id="ff-hint"></small></label>
-        <div id="ff-body">${modes('footer', '✨ Message and links')}
+        <div id="ff-body">${modes('footer', 'Message and links')}
           <div class="st-pane" data-k="footer" data-m="built"><div class="field"><label>A message <span class="hint">(optional)</span></label><input id="ff-ms" data-nodraft maxlength="240" value="${esc(F.message)}" placeholder="e.g. Thank you for being part of our community."></div>
           <div class="field"><label>Social and web links <span class="hint">(fill in the ones you use)</span></label><div class="st-soc">${SW.map(([k, l, ph]) => `<label><span>${l}</span><input data-so="${k}" data-nodraft maxlength="300" value="${esc(F.social[k])}" placeholder="${ph}"></label>`).join('')}</div></div>
           <div class="field"><label>Legal line <span class="hint">(optional)</span></label><input id="ff-lg" data-nodraft maxlength="200" value="${esc(F.legal)}" placeholder="e.g. Acme Ltd, registered in Nigeria, RC 123456"></div>
           <div class="two"><div class="field"><label>Privacy policy link</label><input id="ff-pr" data-nodraft maxlength="300" value="${esc(F.privacy_url)}" placeholder="https://yoursite.com/privacy"></div><div class="field"><label>Terms link</label><input id="ff-tm" data-nodraft maxlength="300" value="${esc(F.terms_url)}" placeholder="https://yoursite.com/terms"></div></div></div>
           <div class="st-pane" data-k="footer" data-m="html">${htmlPane('footer')}</div><div class="st-pane" data-k="footer" data-m="image">${imgPane('footer')}</div>
-          <div class="row" style="gap:14px;margin-top:8px"><label class="mx-opt" style="margin:0"><input type="checkbox" id="ff-bgon" ${F.bg ? 'checked' : ''}> Background colour</label><input type="color" id="ff-bg" data-nodraft value="${esc(F.bg || '#f3f4f6')}" style="width:64px;height:34px;padding:2px"></div></div></div>
-      <div class="st-sub"><b>🔒 Unsubscribe link and address</b> <small class="hint">always included in marketing emails (the law requires it)</small>
+          <div class="row" style="gap:14px;margin-top:8px"><label class="mx-opt" style="margin:0"><input type="checkbox" id="ff-bgon" ${F.bg ? 'checked' : ''}> Background colour</label><input type="color" id="ff-bg" aria-label="Footer background colour" data-nodraft value="${esc(F.bg || '#f3f4f6')}" style="width:64px;height:34px;padding:2px"></div></div></div>
+      <div class="st-sub"><b>Unsubscribe link and address</b> <small class="hint">always included in marketing emails (the law requires it)</small>
         <div class="field" style="margin-top:8px"><label>Line above the link</label><input id="ft-in" data-nodraft maxlength="200" value="${esc(U.intro)}" placeholder="You are receiving this email because you subscribed to our list."></div>
         <div class="two"><div class="field"><label>Wording of the link</label><input id="ft-lk" data-nodraft maxlength="40" value="${esc(U.link_text)}" placeholder="Unsubscribe"></div><div class="field"><label>Alignment</label><select id="ft-al" data-nodraft><option value="center" ${U.align === 'center' ? 'selected' : ''}>Centred</option><option value="left" ${U.align === 'left' ? 'selected' : ''}>Left</option></select></div></div>
         <div class="two"><div class="field"><label>Text size</label><select id="ft-sz" data-nodraft>${[11, 12, 13, 14, 16].map((n) => `<option value="${n}" ${U.size === n ? 'selected' : ''}>${n} px${n === 12 ? ' (usual)' : ''}</option>`).join('')}</select></div><div class="field"><label>Colour</label><input type="color" id="ft-co" data-nodraft value="${esc(U.color)}" style="width:64px;height:36px;padding:2px"></div></div>
@@ -158,7 +162,7 @@ export function initSettings(h) {
       if (i.width > 2400) w.push(`It is ${i.width} px wide, far more than needed. Resize it to about 1200 px wide so the email stays light.`);
       if (i.height && ratio > 0.6) w.push(`It is ${i.width} × ${i.height} px, quite tall for a ${k}. It pushes your message down. Aim for about 1200 × ${k === 'header' ? 250 : 300}.`);
       if (kb > 300) w.push(`It weighs ${kb} KB. Compress it under 200 KB so it loads quickly.`);
-      box.innerHTML = w.length ? w.map((t) => `<div class="st-warn">⚠ ${esc(t)}</div>`).join('') : `<div class="st-ok">✅ ${i.width} × ${i.height} px, ${kb} KB. A good size.</div>`;
+      box.innerHTML = w.length ? w.map((t) => `<div class="st-warn">${icon('alert', 14)} ${esc(t)}</div>`).join('') : `<div class="st-ok">${icon('check', 14)} ${i.width} × ${i.height} px, ${kb} KB. A good size.</div>`;
     };
     const upload = async (k, file) => {
       if (!file) return;
@@ -195,7 +199,7 @@ export function initSettings(h) {
   }
   function appearanceCard() {
     const el = card('Appearance', `<p class="hint" style="margin-top:-6px">These apply to you, on this device.</p>
-      <div class="field"><label>Theme</label><div class="seg" id="ap-th">${[['auto', '🌓 Match my device'], ['light', '☀️ Light'], ['dark', '🌙 Dark']].map(([k, l]) => `<button data-v="${k}" class="${getTheme() === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+      <div class="field"><label>Theme</label><div class="seg" id="ap-th">${[['auto', 'auto', 'Match my device'], ['light', 'sun', 'Light'], ['dark', 'moon', 'Dark']].map(([k, i, l]) => `<button data-v="${k}" class="${getTheme() === k ? 'on' : ''}">${icon(i, 14)} ${l}</button>`).join('')}</div></div>
       <div class="field"><label>Spacing</label><div class="seg" id="ap-de">${[['comfortable', 'Comfortable'], ['compact', 'Compact (more on screen)']].map(([k, l]) => `<button data-v="${k}" class="${density() === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>`);
     $('#ap-th', el).onclick = (e) => { const b = e.target.closest('[data-v]'); if (!b) return; applyTheme(b.dataset.v); $$('#ap-th button', el).forEach((x) => x.classList.toggle('on', x === b)); };
     $('#ap-de', el).onclick = (e) => { const b = e.target.closest('[data-v]'); if (!b) return; store.set('density', b.dataset.v); applyDensity(b.dataset.v); $$('#ap-de button', el).forEach((x) => x.classList.toggle('on', x === b)); };
@@ -211,7 +215,7 @@ export function initSettings(h) {
   }
   function helpCard() {
     const K = (a, b) => `<tr><td>${a.map((k) => `<kbd>${esc(k)}</kbd>`).join(' ')}</td><td>${esc(b)}</td></tr>`;
-    const el = card('Help & shortcuts', `<div class="row" style="margin-top:-4px"><button id="hp-tour">🎓 Take the product tour again</button><button id="hp-search">🔎 Open quick search</button></div>
+    const el = card('Help & shortcuts', `<div class="row" style="margin-top:-4px"><button id="hp-tour">${icon('play', 14)} Take the product tour again</button><button id="hp-search">${icon('search', 14)} Open quick search</button></div>
       <table class="mx-keys" style="margin-top:10px"><tr><th>Anywhere</th><th></th></tr>${K(['Ctrl', 'K'], 'Quick search: jump to any page, campaign, contact or client')}${K(['Esc'], 'Close the window you are in (your typing is kept)')}
       <tr><th>Inbox</th><th></th></tr>${K(['j', 'k'], 'Next / previous message')}${K(['e'], 'Archive')}${K(['r', 'a', 'f'], 'Reply, reply all, forward')}${K(['c'], 'Write a new message')}${K(['?'], 'All inbox shortcuts')}
       <tr><th>Calendar</th><th></th></tr>${K(['t'], 'Go to today')}${K(['m', 'w', 'l'], 'Month, week, list view')}${K(['n'], 'Add a note')}</table>`);
@@ -234,14 +238,20 @@ export function initSettings(h) {
   // ---------------------------------------------------------------- put the cards where they belong
   function mount(op) {
     const sub = main.querySelector('.sub'); if (sub) sub.textContent = 'Everything that controls how MailPilot works for this client, in one place.';
-    let cur = CATS.some((c) => c[0] === op) ? op : store.get('settingsCat', 'general');
+    // the tour points at "Add account", and someone with no account yet needs it first: open Sending for them
+    const fallback = document.getElementById('tour') || !cache.accounts.length ? 'sending' : store.get('settingsCat', 'general');
+    let cur = CATS.some((c) => c[0] === op) ? op : document.getElementById('tour') ? 'sending' : fallback;
     if (op === 'edit') cur = 'sending';
     const root = document.createElement('div'); root.className = 'st';
-    root.innerHTML = `<aside class="st-nav"><input type="search" id="st-q" data-nodraft placeholder="Search settings…" aria-label="Search settings"><nav id="st-cats" aria-label="Settings groups"></nav></aside><section class="st-body"><div id="st-empty" class="card" hidden><p class="hint" style="margin:0">No setting matches that. Try another word, such as <i>password</i>, <i>backup</i>, <i>address</i> or <i>webhook</i>.</p></div><div id="st-cards"></div></section>`;
+    root.innerHTML = `<aside class="st-nav"><input type="search" id="st-q" data-nodraft placeholder="Search settings" aria-label="Search settings"><nav id="st-cats" aria-label="Settings groups"></nav></aside><section class="st-body"><header class="st-head"><h2 id="st-title"></h2><p id="st-desc"></p></header><div id="st-empty" class="empty" hidden></div><div id="st-cards"></div></section>`;
     (sub || main.querySelector('h1')).after(root);
     const holder = $('#st-cards', root); let q = '';
     const badge = (id) => (id === 'sending' && cache.accounts.some((a) => a.auth_error) ? ' <span class="dv-n" title="An account cannot sign in">!</span>' : '');
-    const paintNav = () => { $('#st-cats', root).innerHTML = CATS.map(([id, ic, name, d]) => `<button class="st-cat ${!q && id === cur ? 'on' : ''}" data-c="${id}" aria-current="${!q && id === cur}"><span class="st-ic">${ic}</span><span><b>${name}</b><small>${d}</small></span>${badge(id)}</button>`).join(''); };
+    const paintNav = () => {
+      $('#st-cats', root).innerHTML = CATS.map(([id, ic, name]) => `<button class="st-cat ${!q && id === cur ? 'on' : ''}" data-c="${id}" aria-current="${!q && id === cur}">${icon(ic)}<span>${name}</span>${badge(id)}</button>`).join('');
+      const c = CATS.find((x) => x[0] === cur);
+      $('#st-title', root).textContent = q ? 'Search results' : c[2]; $('#st-desc', root).textContent = q ? `Settings that mention “${q}”` : c[3];
+    };
     const apply = () => {
       let shown = 0;
       for (const el of holder.children) {
@@ -250,9 +260,12 @@ export function initSettings(h) {
         el.querySelector('.st-tag')?.remove();
         if (q && hit) { const t = document.createElement('div'); t.className = 'st-tag hint'; t.textContent = CATS.find((c) => c[0] === el.dataset.cat)?.[2] || ''; el.prepend(t); }
       }
-      $('#st-empty', root).hidden = !(q && !shown);
+      const empty = $('#st-empty', root);
+      empty.hidden = !!shown;
+      if (!shown) empty.innerHTML = q ? `${icon('search', 28)}<p>No setting matches that. Try another word, such as <i>password</i>, <i>backup</i>, <i>address</i> or <i>webhook</i>.</p>`
+        : `${icon('info', 28)}<p>Nothing to show here yet. Some settings are only for the MailPilot owner.</p>`;
     };
-    const place = (el) => { const t = (el.querySelector('h2')?.textContent || '').trim(); el.dataset.cat = catOf(t); el.dataset.rank = rank(t); holder.append(el); [...holder.children].sort((a, b) => a.dataset.rank - b.dataset.rank).forEach((n) => holder.append(n)); apply(); };
+    const place = (el) => { const t = (el.querySelector('h2')?.textContent || '').trim().replace(/\s+(On|Off)$/, ''); el.dataset.cat = catOf(t); el.dataset.rank = rank(t); if (t === 'Connect other tools' && !el.querySelector('.st-tx')) el.insertAdjacentHTML('afterbegin', `<a class="st-tx" href="#/transactional">Transactional email screen ${icon('chevronRight', 12)}</a>`); holder.append(el); [...holder.children].sort((a, b) => a.dataset.rank - b.dataset.rank).forEach((n) => holder.append(n)); apply(); };
     const sweep = () => { for (const el of [...main.children]) if (el.classList?.contains('card') && el !== root) place(el); };
     sweep();
     const obs = new MutationObserver(() => { if (!/^#\/settings/.test(location.hash)) return obs.disconnect(); sweep(); });

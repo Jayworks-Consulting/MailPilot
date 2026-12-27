@@ -34,11 +34,11 @@ try {
   await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
   await cdp('Page.enable');
   await cdp('Page.navigate', { url: base }); await sleep(1500);
-  await run(`localStorage.setItem('mp_tour_seen','1'); localStorage.setItem('mp_ws','${sample.id}'); sessionStorage.setItem('mp_ws','${sample.id}')`);
+  await run(`localStorage.setItem('mp_tour_seen','1'); localStorage.setItem('mp.tourSeen','true'); localStorage.setItem('mp_ws','${sample.id}'); sessionStorage.setItem('mp_ws','${sample.id}')`);
 
   fs.mkdirSync(out, { recursive: true });
   const shot = async (name, hash, then) => {
-    await cdp('Page.navigate', { url: `${base}/?shot=${name}${hash}` }); await sleep(2000);
+    await cdp('Page.navigate', { url: `${base}/?shot=${name}${hash}` }); await sleep(3500);
     if (then) { await run(then); await sleep(1500); }
     const { data } = await cdp('Page.captureScreenshot', { format: 'png' });
     fs.writeFileSync(path.join(out, name + '.png'), Buffer.from(data, 'base64'));
@@ -46,7 +46,7 @@ try {
   };
   const first = await run(`fetch('/api/campaigns',{headers:{'x-workspace':'${sample.id}'}}).then(r=>r.json()).then(c=>c[0]?.id)`);
   // the editor, opened from the draft; then send it to the Test outbox so Home has something to show
-  await shot('editor', `#/campaign/${first}`, `[...document.querySelectorAll('button')].find((b) => b.textContent.includes('Edit'))?.click(); setTimeout(() => [...document.querySelectorAll('button')].find((b) => b.textContent.includes('Write & preview'))?.click(), 800)`);
+  await shot('editor', `#/campaign/${first}`, `[...document.querySelectorAll('button')].find((b) => b.textContent.includes('Edit'))?.click(); setTimeout(() => [...document.querySelectorAll('button')].find((b) => b.textContent.includes('Content'))?.click(), 800)`);
   await run(`fetch('/api/campaigns/${first}/send',{method:'POST',headers:{'Content-Type':'application/json','x-workspace':'${sample.id}'},body:'{}'}).then(r=>r.status)`);
   await sleep(30000);   // twelve emails at the practice account's pace
   await shot('home', '#/dashboard');

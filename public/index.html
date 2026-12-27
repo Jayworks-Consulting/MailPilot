@@ -4,23 +4,32 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MailPilot</title>
+<link rel="stylesheet" href="/ds.css">
 <link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/css/email.css">
+<link rel="stylesheet" href="/css/crm.css">
+<link rel="stylesheet" href="/css/automation.css">
+<link rel="stylesheet" href="/css/data.css">
 <link rel="icon" href="/favicon.ico" sizes="32x32">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/manifest.webmanifest">
-<meta name="theme-color" content="#2563eb">
+<meta name="theme-color" content="#3b5bdb">
 </head>
 <body>
 <div id="alert-bar"></div>
 <div class="app">
   <aside class="side">
-    <button type="button" id="menu-btn" class="menu-btn" aria-expanded="false" aria-controls="nav">☰ Menu</button>
-    <div class="brand"><img src="/icon.svg" alt="" width="26" height="26">MailPilot</div>
-    <nav id="nav"></nav>
-    <div class="side-foot">Free &amp; local. Your data stays on this computer.</div>
+    <div class="brand"><img src="/icon.svg" alt="" width="22" height="22"><span>MailPilot</span></div>
+    <button type="button" id="menu-btn" class="menu-btn" aria-expanded="false" aria-controls="nav">Menu</button>
+    <nav id="nav" aria-label="Main"></nav>
+    <div class="side-foot">Your data stays on this computer.</div>
+    <button type="button" id="rail-btn" class="side-btn"></button>
   </aside>
-  <main id="main"></main>
+  <div class="col">
+    <header id="topbar"><nav id="crumbs" aria-label="Breadcrumb"></nav></header>
+    <main id="main" tabindex="-1"></main>
+  </div>
 </div>
 <div id="toast"></div>
 <div id="modal-root"></div>

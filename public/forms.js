@@ -1,5 +1,6 @@
 // Signup forms: a list of forms with their results, and an editor with a live preview, questions, design, confirmation email and embed codes.
 import { createMenu } from './ui.js';
+import { icon } from './icons.js';
 import { qrSvg } from './qr.js';
 import { FORM_TEMPLATES, FORM_CATEGORIES } from './formtemplates.js';
 
@@ -26,28 +27,66 @@ export function initForms(h) {
   const ago = (t) => { const s = (Date.now() - t) / 1000; return s < 90 ? 'just now' : s < 5400 ? Math.round(s / 60) + ' min ago' : s < 129600 ? Math.round(s / 3600) + ' h ago' : Math.round(s / 86400) + ' days ago'; };
 
   // ------------------------------------------------------------ the list
+  const filt = { show: 'all', q: '' };
+  const rate = (v) => (v === null || v === undefined ? '—' : v + '%');
+  const localWarn = (what) => `<div class="fm-warn" role="note">${icon('alert')}<span>Your public web address is still <code>localhost</code>, so ${what} only work${what.startsWith('this') ? 's' : ''} on this computer. Set your public address in <a href="#/settings">Settings</a> first.</span></div>`;
   views.forms = async () => {
     const my = nav(), [list, set] = await Promise.all([api('/forms'), api('/settings')]);
     if (my !== nav()) return;
-    const total = list.reduce((t, f) => t + f.signups, 0);
-    main.innerHTML = `<div class="row between"><div><h1>Signup forms</h1><p class="sub">Let visitors subscribe from your website, with an optional confirmation email so your list stays clean.${list.length ? ` <b>${total}</b> signup${total === 1 ? '' : 's'} so far.` : ''}</p></div><button class="primary" id="fm-new">＋ New form</button></div>
-      ${localhost(set.base_url) && list.length ? '<div class="card" style="border-color:var(--warn)">⚠ Your public web address is still <code>localhost</code>, so form links only work on this computer. Set your public address in <a href="#/settings">Settings</a> before you put a form on your website.</div>' : ''}
-      ${list.length ? `<div class="fm-grid">${list.map((f) => `<div class="card fm-card ${f.status === 'off' ? 'off' : ''}" data-id="${f.id}">
-        <div class="fm-prev" data-edit="${f.id}"><iframe loading="lazy" tabindex="-1" aria-hidden="true" src="/f/${esc(f.ref)}?preview=1&embed=1" title=""></iframe></div>
-        <div class="row between" style="margin-top:8px"><b class="fm-name" data-edit="${f.id}">${esc(f.name)}</b><button class="small ${f.status === 'off' ? '' : 'primary'}" data-toggle="${f.id}" title="Turn the form on or off">${f.status === 'off' ? 'Off' : 'On'}</button></div>
-        <div class="hint">Adds people to <b>${esc(listName(f.list_id))}</b>${f.double_optin ? ' · confirmation email' : ' · instant'}</div>
-        <div class="fm-stats"><div><b>${f.views}</b><small>views</small></div><div><b>${f.signups}</b><small>signups</small></div><div><b>${f.conversion === null ? '—' : f.conversion + '%'}</b><small>converted</small></div><div><b>${f.pending}</b><small>to confirm</small></div></div>
-        <div class="row" style="margin-top:10px"><button class="small primary" data-edit="${f.id}">Edit</button><button class="small" data-code="${f.id}">🔌 Get code</button><button class="small" data-link="${esc(f.ref)}">🔗 Copy link</button><button class="small ghost" data-more="${f.id}" aria-label="More">⋯</button></div></div>`).join('')}</div>`
-        : '<div class="card empty" style="padding:36px;text-align:center"><div style="font-size:42px">📝</div><h2 style="margin-top:6px">Collect subscribers from your website</h2><p class="hint" style="max-width:480px;margin:6px auto 14px">Pick a ready-made form, make it match your site, and paste one line of code. New subscribers are added to your list automatically.</p><button class="primary" id="fm-new2">＋ Create your first form</button></div>'}`;
+    const total = list.reduce((t, f) => t + f.signups, 0), seen = list.reduce((t, f) => t + f.views, 0), waiting = list.reduce((t, f) => t + f.pending, 0), on = list.filter((f) => f.status !== 'off').length;
+    const picked = new Set();
+    main.innerHTML = `<div class="page-head"><div><h1>Signup forms</h1><p class="sub">Let visitors subscribe from your website, with an optional confirmation email so your list stays clean.</p></div><button class="primary" id="fm-new">${icon('plus')} New form</button></div>
+      ${localhost(set.base_url) && list.length ? localWarn('form links') : ''}
+      ${list.length ? `<div class="kpis au-kpis"><div class="kpi"><span>Views</span><b>${seen}</b><small>of your form pages</small></div><div class="kpi"><span>Signups</span><b>${total}</b><small>across ${list.length} form${list.length === 1 ? '' : 's'}</small></div><div class="kpi"><span>Forms on</span><b>${on}</b><small>of ${list.length}</small></div><div class="kpi"><span>To confirm</span><b>${waiting}</b><small>waiting on an email click</small></div></div>
+        <div class="toolbar"><div class="seg" id="fm-show" role="group" aria-label="Show">${[['all', 'All', list.length], ['on', 'On', on], ['off', 'Off', list.length - on]].map(([k, l, n]) => `<button type="button" data-show="${k}" class="${filt.show === k ? 'on' : ''}" aria-pressed="${filt.show === k}">${l} <small>${n}</small></button>`).join('')}</div>
+          <input type="search" id="fm-q" placeholder="Search forms" aria-label="Search forms" value="${esc(filt.q)}">
+          <div class="au-bulk" id="fm-bulk" hidden><b id="fm-n"></b><button class="small" data-bulk="on">${icon('play', 14)} Turn on</button><button class="small" data-bulk="off">${icon('pause', 14)} Turn off</button><button class="small danger" data-bulk="del">${icon('trash', 14)} Delete</button></div></div>
+        <div class="au-table fm-table" role="table" aria-label="Signup forms">
+          <div class="au-tr au-th" role="row"><span role="columnheader"><input type="checkbox" id="fm-all" aria-label="Select all shown"></span><span role="columnheader">Form</span><span role="columnheader">Status</span><span role="columnheader" class="num">Views</span><span role="columnheader" class="num">Signups</span><span role="columnheader" class="num">Converted</span><span role="columnheader" class="num">To confirm</span><span role="columnheader"><span class="sr-only">Actions</span></span></div>
+          <div id="fm-rows" role="rowgroup"></div></div>`
+        : `<div class="card empty">${icon('forms', 32)}<h2>Collect subscribers from your website</h2><p>Pick a ready-made form, make it match your site, and paste one line of code. New subscribers are added to your list automatically.</p><button class="primary" id="fm-new2">${icon('plus')} Create your first form</button></div>`}`;
     const base = set.base_url;
     const open = (id, tab) => go('#/form/' + id + (tab ? '/' + tab : ''));
-    $('#fm-new')?.addEventListener('click', () => newModal()); $('#fm-new2')?.addEventListener('click', () => newModal());
-    main.onclick = guard(async (e) => {
-      const ed = e.target.closest('[data-edit]'); if (ed) return open(ed.dataset.edit);
+    $('#fm-new').onclick = () => newModal(); $('#fm-new2')?.addEventListener('click', () => newModal());
+    if (!list.length) return;
+    const visible = () => list.filter((f) => (filt.show === 'all' || (filt.show === 'on') === (f.status !== 'off')) && (!filt.q || f.name.toLowerCase().includes(filt.q.toLowerCase())));
+    const bulkBar = () => { const v = visible(), n = v.filter((f) => picked.has(f.id)).length, all = $('#fm-all'); $('#fm-bulk').hidden = !picked.size; $('#fm-n').textContent = `${picked.size} selected`; all.checked = !!v.length && n === v.length; all.indeterminate = n > 0 && n < v.length; };
+    const rows = () => {
+      $('#fm-rows').innerHTML = visible().map((f) => `<div class="au-tr ${picked.has(f.id) ? 'sel' : ''}" role="row" data-id="${f.id}"><span role="cell"><input type="checkbox" data-pick="${f.id}" ${picked.has(f.id) ? 'checked' : ''} aria-label="Select ${esc(f.name)}"></span>
+        <span role="cell" class="au-main fm-main"><span class="fm-thumb" aria-hidden="true"><iframe loading="lazy" tabindex="-1" src="/f/${esc(f.ref)}?preview=1&embed=1" title=""></iframe></span><span><a class="au-name" href="#/form/${f.id}">${esc(f.name)}</a><small>Adds people to <b>${esc(listName(f.list_id))}</b>${f.double_optin ? ' · confirmation email' : ' · instant'}</small></span></span>
+        <span role="cell" class="au-state"><label class="au-sw"><input type="checkbox" role="switch" data-toggle="${f.id}" ${f.status === 'off' ? '' : 'checked'} aria-label="Turn ${esc(f.name)} on or off"><span></span></label><span class="badge ${f.status === 'off' ? '' : 'ok'}">${f.status === 'off' ? 'Off' : 'On'}</span></span>
+        <span role="cell" class="num" data-l="views">${f.views}</span><span role="cell" class="num" data-l="signups"><b>${f.signups}</b></span><span role="cell" class="num" data-l="converted">${rate(f.conversion)}</span><span role="cell" class="num" data-l="to confirm">${f.pending}</span>
+        <span role="cell" class="au-act fm-act"><button class="small" data-code="${f.id}">${icon('code', 14)} Get code</button><button class="small ghost icon" data-link="${esc(f.ref)}" aria-label="Copy link" title="Copy link">${icon('link')}</button><button class="small ghost icon" data-more="${f.id}" aria-label="More actions for ${esc(f.name)}" aria-haspopup="menu">${icon('more')}</button></span></div>`).join('') || '<div class="au-none">No form matches. Change the filter or the search.</div>';
+      bulkBar();
+    };
+    rows();
+    $('#fm-q').oninput = (e) => { filt.q = e.target.value; rows(); };
+    $('#fm-show').onclick = (e) => { const b = e.target.closest('[data-show]'); if (!b) return; filt.show = b.dataset.show; $$('#fm-show button').forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', x === b); }); rows(); };
+    $('#fm-all').onchange = (e) => { visible().forEach((f) => (e.target.checked ? picked.add(f.id) : picked.delete(f.id))); rows(); };
+    $('#fm-rows').addEventListener('change', guard(async (e) => {
+      const el = e.target;
+      if (el.dataset.pick) { picked[el.checked ? 'add' : 'delete'](+el.dataset.pick); el.closest('.au-tr').classList.toggle('sel', el.checked); return bulkBar(); }
+      if (el.dataset.toggle) {
+        const f = list.find((x) => x.id == el.dataset.toggle); el.disabled = true;
+        try { await api('/forms/' + f.id, 'PUT', { status: f.status === 'off' ? 'on' : 'off' }); } catch (err) { el.checked = !el.checked; el.disabled = false; throw err; }
+        toast(f.status === 'off' ? 'Form is on' : 'Form turned off. Visitors see “Signups are closed”.'); return views.forms();
+      }
+    }));
+    $('#fm-rows').addEventListener('click', guard(async (e) => {
       const code = e.target.closest('[data-code]'); if (code) return open(code.dataset.code, 'embed');
       const lk = e.target.closest('[data-link]'); if (lk) return copy(`${base}/f/${lk.dataset.link}`, 'Link copied');
-      const tg = e.target.closest('[data-toggle]'); if (tg) { const f = list.find((x) => x.id == tg.dataset.toggle); await api('/forms/' + f.id, 'PUT', { status: f.status === 'off' ? 'on' : 'off' }); toast(f.status === 'off' ? 'Form is on' : 'Form turned off. Visitors see “Signups are closed”.'); return views.forms(); }
-      const mo = e.target.closest('[data-more]'); if (mo) { e.stopPropagation(); const f = list.find((x) => x.id == mo.dataset.more); return menu(mo, [['⧉ Duplicate', guard(async () => { const r = await api(`/forms/${f.id}/duplicate`, 'POST', {}); open(r.id); })], ['🗑 Delete…', guard(async () => { if (confirm(`Delete “${f.name}”? Copies on your website will stop working. People who already signed up stay in your contacts.`)) { await api('/forms/' + f.id, 'DELETE'); toast('Deleted'); views.forms(); } }), true]]); }
+      const mo = e.target.closest('[data-more]');
+      if (mo) { e.stopPropagation(); const f = list.find((x) => x.id == mo.dataset.more); return menu(mo, [[`${icon('edit', 14)} Edit`, () => open(f.id)], [`${icon('copy', 14)} Duplicate`, guard(async () => { const r = await api(`/forms/${f.id}/duplicate`, 'POST', {}); open(r.id); })], [`${icon('trash', 14)} Delete…`, guard(async () => { if (confirm(`Delete “${f.name}”? Copies on your website will stop working. People who already signed up stay in your contacts.`)) { await api('/forms/' + f.id, 'DELETE'); toast('Deleted'); views.forms(); } }), true]]); }
+      const r = e.target.closest('.au-tr[data-id]');
+      if (r && !e.target.closest('a,input,label,button')) open(r.dataset.id);
+    }));
+    $('#fm-bulk').onclick = guard(async (e) => {
+      const b = e.target.closest('[data-bulk]'); if (!b) return;
+      const what = b.dataset.bulk, sel = list.filter((f) => picked.has(f.id));
+      if (what === 'del' && !confirm(`Delete ${sel.length} form${sel.length === 1 ? '' : 's'}? Copies on your website will stop working. People who already signed up stay in your contacts.`)) return;
+      b.disabled = true;
+      try { for (const f of sel) { if (what === 'del') await api('/forms/' + f.id, 'DELETE'); else await api('/forms/' + f.id, 'PUT', { status: what }); } toast(what === 'del' ? 'Deleted' : what === 'on' ? 'Turned on' : 'Turned off'); }
+      finally { views.forms(); }
     });
   };
 
@@ -55,20 +94,20 @@ export function initForms(h) {
     const lists = cache.lists, sendable = cache.accounts.filter((a) => a.type !== 'sink'), g = { tpl: 'news-name', aud: '', cat: '', q: '' };
     const m = modal(`<h2>New signup form</h2>
       <div class="two"><div class="field"><label>Form name <span class="hint">(only you see this)</span></label><input id="nf-n" data-nodraft placeholder="e.g. Website newsletter" maxlength="80"></div>
-      <div class="field"><label>Add new subscribers to</label><select id="nf-l" data-nodraft>${lists.map((l) => `<option value="${l.id}">${esc(l.name)}</option>`).join('')}<option value="">＋ A new list…</option></select></div></div>
+      <div class="field"><label>Add new subscribers to</label><select id="nf-l" data-nodraft>${lists.map((l) => `<option value="${l.id}">${esc(l.name)}</option>`).join('')}<option value="">A new list…</option></select></div></div>
       <div class="field" id="nf-nl" ${lists.length ? 'hidden' : ''}><label>New list name</label><input id="nf-nln" data-nodraft value="Website signups" maxlength="80"></div>
-      <div class="tp-tools" style="margin-top:0"><input id="nf-q" type="search" data-nodraft placeholder="Search: demo, newsletter, birthday, webinar…" aria-label="Search forms"><div class="seg" id="nf-a"><button data-a="" class="on">All</button><button data-a="b2b">🏢 B2B</button><button data-a="b2c">🛍 B2C</button></div></div>
+      <div class="tp-tools" style="margin-top:0"><input id="nf-q" type="search" data-nodraft placeholder="Search: demo, newsletter, birthday, webinar…" aria-label="Search forms"><div class="seg" id="nf-a"><button data-a="" class="on">All</button><button data-a="b2b">B2B</button><button data-a="b2c">B2C</button></div></div>
       <div class="chips tp-cats" id="nf-c"></div>
       <div class="fm-pick"><div class="fm-tpls" id="nf-t"></div><div class="fm-pv"><div class="hint" id="nf-d" style="margin-bottom:6px"></div><div class="fe-frame" id="nf-fr"><iframe id="nf-pv" title="Form preview" sandbox></iframe></div></div></div>
       <div class="row" style="margin-top:14px"><button class="primary" id="nf-go">Create and customise</button><button id="nf-x">Cancel</button><span class="hint" id="nf-n2"></span></div>`, { wide: true });
     const byId = (id) => FORM_TEMPLATES.find((t) => t[0] === id);
     const cfgOf = (t) => ({ ...t[6], name: t[4] });
     const list = () => FORM_TEMPLATES.filter((t) => (!g.aud || t[1] === g.aud || t[1] === 'both') && (!g.cat || t[2] === g.cat) && (!g.q || `${t[4]} ${t[5]} ${t[6].tags || ''}`.toLowerCase().includes(g.q)));
-    const preview = debounce(async () => { const t = byId(g.tpl); if (!t) return; try { const r = await api('/forms/preview', 'POST', { id: 0, ...cfgOf(t), double_optin: false }); const f = $('#nf-pv', m.el); if (f) f.srcdoc = r.html; } catch { /* the form can still be created */ } $('#nf-d', m.el).innerHTML = t ? `<b>${esc(t[4])}</b> · ${esc(t[5])}${t[6].notify ? ' <span class="chip">📧 emails you on each new entry</span>' : ''}` : ''; }, 120);
+    const preview = debounce(async () => { const t = byId(g.tpl); if (!t) return; try { const r = await api('/forms/preview', 'POST', { id: 0, ...cfgOf(t), double_optin: false }); const f = $('#nf-pv', m.el); if (f) f.srcdoc = r.html; } catch { /* the form can still be created */ } $('#nf-d', m.el).innerHTML = t ? `<b>${esc(t[4])}</b> · ${esc(t[5])}${t[6].notify ? ' <span class="badge info">emails you on each new entry</span>' : ''}` : ''; }, 120);
     const paint = () => {
       const rows = list(); if (rows.length && !rows.some((t) => t[0] === g.tpl)) g.tpl = rows[0][0];
-      $('#nf-c', m.el).innerHTML = `<span class="chip ${g.cat ? '' : 'on'}" data-c="" role="button" tabindex="0">All <small>${FORM_TEMPLATES.length}</small></span>${FORM_CATEGORIES.map(([id, ic, nm]) => `<span class="chip ${g.cat === id ? 'on' : ''}" data-c="${id}" role="button" tabindex="0">${ic} ${esc(nm)} <small>${FORM_TEMPLATES.filter((t) => t[2] === id && (!g.aud || t[1] === g.aud || t[1] === 'both')).length}</small></span>`).join('')}`;
-      $('#nf-t', m.el).innerHTML = rows.map((t) => `<button type="button" class="fm-tpl ${t[0] === g.tpl ? 'on' : ''}" data-t="${t[0]}"><span>${t[3]}</span><b>${esc(t[4])}</b><small>${esc(t[5])}</small><em>${t[1] === 'b2b' ? '🏢 B2B' : t[1] === 'b2c' ? '🛍 B2C' : '🌐 Any'}</em></button>`).join('') || '<p class="hint">No form matches. Try fewer words.</p>';
+      $('#nf-c', m.el).innerHTML = `<button type="button" class="chip ${g.cat ? '' : 'on'}" data-c="">All <small>${FORM_TEMPLATES.length}</small></button>${FORM_CATEGORIES.map(([id, ic, nm]) => `<button type="button" class="chip ${g.cat === id ? 'on' : ''}" data-c="${id}">${icon(ic, 13)} ${esc(nm)} <small>${FORM_TEMPLATES.filter((t) => t[2] === id && (!g.aud || t[1] === g.aud || t[1] === 'both')).length}</small></button>`).join('')}`;
+      $('#nf-t', m.el).innerHTML = rows.map((t) => `<button type="button" class="fm-tpl ${t[0] === g.tpl ? 'on' : ''}" data-t="${t[0]}"><span class="au-ric">${icon(t[3], 16)}</span><b>${esc(t[4])}</b><small>${esc(t[5])}</small><em>${t[1] === 'b2b' ? 'B2B' : t[1] === 'b2c' ? 'B2C' : 'Any audience'}</em></button>`).join('') || '<p class="hint">No form matches. Try fewer words.</p>';
       preview();
     };
     paint();
@@ -94,14 +133,14 @@ export function initForms(h) {
     const [all, set] = await Promise.all([api('/forms'), api('/settings')]);
     if (my !== nav()) return;
     const F = all.find((x) => String(x.id) === String(id));
-    if (!F) { main.innerHTML = '<div class="card"><h2>Form not found</h2><p><a href="#/forms">Back to your forms</a></p></div>'; return; }
+    if (!F) { main.innerHTML = `<div class="card empty">${icon('forms', 32)}<h2>Form not found</h2><p>It may have been deleted.</p><a class="btn" href="#/forms">Back to your forms</a></div>`; return; }
     let tab = ['fields', 'design', 'after', 'email', 'share', 'embed'].includes(tab0) ? tab0 : 'fields', dirty = false, saving = false, device = 'desktop', lastBg = F.style.bg || '#ffffff', embedKind = 'inline', popupDelay = 5, shareSrc = 'instagram', shareCustom = '';
     const base = set.base_url, sendable = cache.accounts.filter((a) => a.type !== 'sink'), accounts = sendable.length ? sendable : cache.accounts;
 
-    main.innerHTML = `<div class="fe"><div class="fe-top"><a href="#/forms" class="btn small">← Forms</a><input id="fe-name" class="fe-title" value="${esc(F.name)}" maxlength="80" aria-label="Form name">
-        <span class="hint" id="fe-state">Saved</span><span class="grow"></span>
-        <button class="small" id="fe-on" title="When off, the form tells visitors signups are closed"></button><a class="btn small" id="fe-open" href="/f/${esc(F.ref)}?preview=1" target="_blank" rel="noopener">↗ Open page</a></div>
-      <div class="fe-body"><div class="fe-left"><div class="tabs" id="fe-tabs" role="tablist">${[['fields', '✏️ Fields'], ['design', '🎨 Design'], ['after', '✅ After signup'], ['email', '✉️ Confirmation'], ['share', '🔗 Share and QR'], ['embed', '🔌 Add to website']].map(([k, l]) => `<button role="tab" class="tab ${k === tab ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}</div><div id="fe-pane"></div></div>
+    main.innerHTML = `<div class="fe"><h1 class="sr-only" id="fe-h1">${esc(F.name)}</h1><div class="fe-top"><a href="#/forms" class="btn small ghost icon" aria-label="All forms" title="All forms">${icon('chevronLeft')}</a><input id="fe-name" class="fe-title" value="${esc(F.name)}" maxlength="80" aria-label="Form name">
+        <span class="hint" id="fe-state" aria-live="polite">All changes saved</span><span class="grow"></span>
+        <button class="small" id="fe-on" title="When off, the form tells visitors signups are closed"></button><a class="btn small" id="fe-open" href="/f/${esc(F.ref)}?preview=1" target="_blank" rel="noopener">${icon('external', 14)} Open page</a></div>
+      <div class="fe-body"><div class="fe-left"><div class="tabs" id="fe-tabs" role="tablist">${[['fields', 'edit', 'Fields'], ['design', 'image', 'Design'], ['after', 'check', 'After signup'], ['email', 'mail', 'Confirmation'], ['share', 'link', 'Share and QR'], ['embed', 'code', 'Add to website']].map(([k, ic, l]) => `<button role="tab" class="tab ${k === tab ? 'on' : ''}" aria-selected="${k === tab}" data-tab="${k}">${icon(ic, 14)} ${l}</button>`).join('')}</div><div id="fe-pane"></div></div>
       <div class="fe-right"><div class="row" style="gap:6px;margin-bottom:8px"><b>Preview</b><span class="grow"></span><div class="seg" id="fe-dev"><button data-d="desktop" class="on">Desktop</button><button data-d="phone">Phone</button></div></div>
         <div class="fe-frame ${device}" id="fe-fr"><iframe id="fe-pv" title="Form preview" sandbox="allow-same-origin"></iframe></div>
         <div class="card fe-stats" id="fe-stats"></div></div></div></div>`;
@@ -111,7 +150,7 @@ export function initForms(h) {
     const state = (t, bad) => { const e = $('#fe-state'); if (e) { e.textContent = t; e.style.color = bad ? 'var(--err)' : ''; } };
     async function save() {
       if (saving) { dirty = true; return; } saving = true; dirty = false; state('Saving…');
-      try { await api('/forms/' + F.id, 'PUT', body()); state(dirty ? 'Saving…' : 'Saved ✓'); } catch (e) { state('Not saved: ' + e.message, true); dirty = true; }
+      try { await api('/forms/' + F.id, 'PUT', body()); state(dirty ? 'Saving…' : 'Saved'); } catch (e) { state('Not saved: ' + e.message, true); dirty = true; }
       saving = false; if (dirty && !document.hidden && $('#fe-name')) saveSoon();
     }
     const saveSoon = debounce(save, 900);
@@ -123,7 +162,7 @@ export function initForms(h) {
 
     // ----- small things that follow the data
     const paintBits = () => {
-      const on = $('#fe-on'); on.textContent = F.status === 'off' ? '⏸ Form is off' : '● Form is on'; on.classList.toggle('primary', F.status !== 'off');
+      const on = $('#fe-on'); on.innerHTML = F.status === 'off' ? `${icon('pause', 14)} Form is off` : `${icon('check', 14)} Form is on`; on.classList.toggle('fe-live', F.status !== 'off'); on.setAttribute('aria-pressed', F.status !== 'off');
       const e = $('#fe-code'); if (e) e.value = embedCode();
     };
     async function paintStats() {
@@ -131,7 +170,7 @@ export function initForms(h) {
       const [rec, fresh] = await Promise.all([api(`/forms/${F.id}/recent`).catch(() => []), api('/forms').catch(() => all)]);
       const f = fresh.find((x) => x.id === F.id) || F; if (!$('#fe-stats')) return;
       st.innerHTML = `<div class="fm-stats"><div><b>${f.views}</b><small>views</small></div><div><b>${f.signups}</b><small>signups</small></div><div><b>${f.conversion === null ? '—' : f.conversion + '%'}</b><small>converted</small></div><div><b>${f.pending}</b><small>to confirm</small></div></div>
-        <h3 style="margin:12px 0 4px;font-size:14px">Latest signups</h3>${rec.length ? rec.map((c) => `<div class="fe-rec"><span>${esc(c.email)}</span><small class="hint">${c.status === 'pending' ? 'waiting to confirm · ' : ''}${esc(ago(c.created_at))}</small></div>`).join('') : '<p class="hint" style="margin:0">Nobody yet. Once the form is on your site, signups show here.</p>'}`;
+        <h3 class="fe-h">Latest signups</h3>${rec.length ? rec.map((c) => `<div class="fe-rec"><span>${esc(c.email)}</span><small class="hint">${c.status === 'pending' ? 'waiting to confirm · ' : ''}${esc(ago(c.created_at))}</small></div>`).join('') : '<p class="hint" style="margin:0">Nobody yet. Once the form is on your site, signups show here.</p>'}`;
     }
 
     // ----- the tabs
@@ -140,14 +179,14 @@ export function initForms(h) {
     const chk = (attr, on, label) => `<label class="mx-opt"><input type="checkbox" ${attr} ${on ? 'checked' : ''}> <span>${label}</span></label>`;
     const T = {
       fields() {
-        const q = F.fields.map((x, i) => `<div class="fe-q" data-i="${i}"><div class="fe-qh"><span class="fe-grip" aria-hidden="true">⋮⋮</span><input data-q="label" value="${esc(x.label)}" maxlength="60" aria-label="Question"><select data-q="type" aria-label="Type"><option value="text" ${x.type === 'text' ? 'selected' : ''}>Short answer</option><option value="tel" ${x.type === 'tel' ? 'selected' : ''}>Phone</option><option value="textarea" ${x.type === 'textarea' ? 'selected' : ''}>Long answer</option><option value="select" ${x.type === 'select' ? 'selected' : ''}>Dropdown</option><option value="multi" ${x.type === 'multi' ? 'selected' : ''}>Pick several</option><option value="date" ${x.type === 'date' ? 'selected' : ''}>Date</option><option value="checkbox" ${x.type === 'checkbox' ? 'selected' : ''}>Tick box</option></select>
-          <button class="small ghost" data-mv="-1" ${i ? '' : 'disabled'} aria-label="Move up">↑</button><button class="small ghost" data-mv="1" ${i < F.fields.length - 1 ? '' : 'disabled'} aria-label="Move down">↓</button><button class="small ghost" data-rm aria-label="Remove">✕</button></div>
+        const q = F.fields.map((x, i) => `<div class="fe-q" data-i="${i}"><div class="fe-qh"><span class="fe-grip" aria-hidden="true">${i + 1}</span><input data-q="label" value="${esc(x.label)}" maxlength="60" aria-label="Question"><select data-q="type" aria-label="Type"><option value="text" ${x.type === 'text' ? 'selected' : ''}>Short answer</option><option value="tel" ${x.type === 'tel' ? 'selected' : ''}>Phone</option><option value="textarea" ${x.type === 'textarea' ? 'selected' : ''}>Long answer</option><option value="select" ${x.type === 'select' ? 'selected' : ''}>Dropdown</option><option value="multi" ${x.type === 'multi' ? 'selected' : ''}>Pick several</option><option value="date" ${x.type === 'date' ? 'selected' : ''}>Date</option><option value="checkbox" ${x.type === 'checkbox' ? 'selected' : ''}>Tick box</option></select>
+          <button class="small ghost" data-mv="-1" ${i ? '' : 'disabled'} aria-label="Move up">${icon('chevronDown', 14)}</button><button class="small ghost" data-mv="1" ${i < F.fields.length - 1 ? '' : 'disabled'} aria-label="Move down">${icon('chevronDown', 14)}</button><button class="small ghost" data-rm aria-label="Remove">${icon('x', 14)}</button></div>
           <div class="fe-qb"><label class="mx-opt" style="margin:0"><input type="checkbox" data-q="required" ${x.required ? 'checked' : ''}> Required</label>${x.type === 'select' || x.type === 'multi' ? `<textarea data-q="options" rows="3" placeholder="One choice per line" aria-label="Choices">${esc((x.options || []).join('\n'))}</textarea>` : ''}<small class="hint">Saved on the contact as <code>${esc(x.key || slug(x.label))}</code>. Use <code>{{${esc(x.key || slug(x.label))}}}</code> in emails.</small></div></div>`).join('');
         return `<div class="field"><label>Add subscribers to</label><select data-f="list_id">${cache.lists.map((l) => `<option value="${l.id}" ${l.id === F.list_id ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></div>
           <div class="fe-sec"><h3>Words</h3>${row('Title', tx('title', F.title, { ph: 'e.g. Join our newsletter', max: 120 }))}${row('Short description', `<textarea data-f="description" rows="2" maxlength="400" placeholder="Why should they sign up?">${esc(F.description)}</textarea>`)}${row('Button text', tx('button_text', F.button_text, { max: 40 }))}</div>
-          <div class="fe-sec"><h3>What you ask for</h3><div class="fe-q fixed"><div class="fe-qh"><span class="fe-grip">🔒</span><b>Email address</b><span class="hint">always asked</span></div></div>
+          <div class="fe-sec"><h3>What you ask for</h3><div class="fe-q fixed"><div class="fe-qh"><span class="fe-grip">${icon('key', 14)}</span><b>Email address</b><span class="hint">always asked</span></div></div>
           ${chk('data-f="ask_name"', F.ask_name, 'Ask for their <b>first name</b>')}${q}
-          <div class="chips" style="margin-top:8px"><span class="hint" style="align-self:center">Add:</span>${FIELD_KINDS.filter((k) => !F.fields.some((x) => x.key === k[0])).map(([id, l]) => `<span class="chip" data-add="${id}" role="button" tabindex="0">＋ ${l}</span>`).join('')}</div>${F.fields.length >= 8 ? '<div class="hint">That is the most a form can have. Fewer questions means more signups.</div>' : ''}</div>
+          <div class="chips" style="margin-top:8px"><span class="hint" style="align-self:center">Add:</span>${FIELD_KINDS.filter((k) => !F.fields.some((x) => x.key === k[0])).map(([id, l]) => `<button type="button" class="chip" data-add="${id}">${icon('plus', 12)} ${l}</button>`).join('')}</div>${F.fields.length >= 8 ? '<div class="hint">That is the most a form can have. Fewer questions means more signups.</div>' : ''}</div>
           <div class="fe-sec"><h3>Permission and tags</h3>${chk('data-consent', !!F.consent_text, 'Ask them to <b>agree</b> with a tick box <span class="hint">(needed in many countries)</span>')}${F.consent_text !== '' ? `<div class="field"><input data-f="consent_text" value="${esc(F.consent_text)}" maxlength="300" aria-label="Agreement wording"></div>` : ''}
           ${row('Tag everyone who signs up with', tx('tags', F.tags, { ph: 'e.g. website, lead', max: 300 }), 'Tags help you group contacts later, and can start an automation (such as a welcome series).')}</div>
           <div class="fe-sec"><h3>Alerts</h3>${chk('data-f="notify"', F.notify, '<b>Email me</b> every time someone fills this in <span class="hint">(best for demo, quote and contact forms)</span>')}${F.notify ? (set.alert_email ? `<div class="hint">Sent to ${esc(set.alert_email)} from your first working sending account.</div>` : '<div class="hint" style="color:var(--warn)">Add your email under <b>Settings → General → Notifications</b> first, or nothing can be sent.</div>') : ''}</div>
@@ -178,21 +217,21 @@ export function initForms(h) {
           <p class="hint">The button colour follows your form’s button colour. The links expire after 7 days.</p>`;
       },
       share() {
-        return `${localhost(base) ? '<div class="card" style="border-color:var(--warn)">⚠ Your public web address is still <code>localhost</code>, so this link and QR code only work on this computer. Set your public address in <a href="/#/settings">Settings</a> first.</div>' : ''}
-          ${F.status === 'off' ? '<div class="card" style="border-color:var(--warn)">The form is <b>off</b>, so visitors see “Signups are closed”. Turn it on at the top of this page.</div>' : ''}
+        return `${localhost(base) ? localWarn('this link and QR code') : ''}
+          ${F.status === 'off' ? `<div class="fm-warn" role="note">${icon('alert')}<span>The form is <b>off</b>, so visitors see “Signups are closed”. Turn it on at the top of this page.</span></div>` : ''}
           <p class="hint" style="margin-top:0">Make a link and a QR code for each place you will share this form. When someone signs up, MailPilot remembers where they came from, so you can see which place brings the most people.</p>
-          <label>Where will you share it?</label><div class="chips" id="sh-ch">${CHANNELS.map(([k, l]) => `<span class="chip ${shareSrc === k ? 'on' : ''}" data-src="${k}">${l}</span>`).join('')}</div>
+          <label>Where will you share it?</label><div class="chips" id="sh-ch">${CHANNELS.map(([k, l]) => `<button type="button" class="chip ${shareSrc === k ? 'on' : ''}" aria-pressed="${shareSrc === k}" data-src="${k}">${l}</button>`).join('')}</div>
           ${shareSrc === 'custom' ? row('Name this place', `<input id="sh-custom" maxlength="40" value="${esc(shareCustom)}" placeholder="e.g. lekki-market-stand">`, 'Letters, numbers and dashes. This is the name your results will show.') : ''}
           <div class="field" style="margin-top:12px"><label>Your link</label><div class="row" style="gap:6px"><input id="sh-link" readonly style="flex:1"><button class="primary" id="sh-copy">Copy</button><a class="btn" id="sh-open" target="_blank" rel="noopener">Open</a></div></div>
           <div class="card" style="text-align:center"><div id="sh-qr" style="display:inline-block;width:240px;max-width:100%;background:#fff;border-radius:6px"></div><div class="hint" style="margin:6px 0">Point a phone camera at it to open the form.</div>
-            <div class="row" style="gap:6px;justify-content:center;flex-wrap:wrap"><button id="sh-png">⬇ Picture (PNG)</button><button id="sh-svg">⬇ Sharp file (SVG, for printing)</button><button id="sh-print">🖨 Print a sign</button></div>
+            <div class="row" style="gap:6px;justify-content:center;flex-wrap:wrap"><button id="sh-png">Picture (PNG)</button><button id="sh-svg">Sharp file (SVG, for printing)</button><button id="sh-print">Print a sign</button></div>
             <div class="hint" style="margin-top:8px">Make a different QR code for each place, so the results stay separate. Test it with your own phone before printing.</div></div>
-          <h3 style="margin:14px 0 4px;font-size:14px">Where your signups come from</h3><div id="sh-src" class="hint">Loading…</div>`;
+          <h3 class="fe-h">Where your signups come from</h3><div id="sh-src" class="hint">Loading…</div>`;
       },
       embed() {
-        const kinds = [['inline', '🧩 On a page', 'The form appears right where you paste the code, and grows to fit.'], ['popup', '💬 Pop-up', 'Shows over the page after a few seconds. Closed visitors are not asked again for 2 weeks.'], ['link', '🔗 Link', 'A page of its own to share anywhere: social bio, email signature, QR code.'], ['html', '🛠 Plain HTML', 'Your own design: paste a basic form and style it yourself.']];
-        return `${localhost(base) ? '<div class="card" style="border-color:var(--warn)">⚠ Your public web address is still <code>localhost</code>, so these only work on this computer. Set your public address in <a href="/#/settings">Settings</a> first.</div>' : ''}
-          ${F.status === 'off' ? '<div class="card" style="border-color:var(--warn)">The form is <b>off</b>, so visitors see “Signups are closed”. Turn it on at the top of this page.</div>' : ''}
+        const kinds = [['inline', 'On a page', 'The form appears right where you paste the code, and grows to fit.'], ['popup', 'Pop-up', 'Shows over the page after a few seconds. Closed visitors are not asked again for 2 weeks.'], ['link', 'Link', 'A page of its own to share anywhere: social bio, email signature, QR code.'], ['html', 'Plain HTML', 'Your own design: paste a basic form and style it yourself.']];
+        return `${localhost(base) ? localWarn('these') : ''}
+          ${F.status === 'off' ? `<div class="fm-warn" role="note">${icon('alert')}<span>The form is <b>off</b>, so visitors see “Signups are closed”. Turn it on at the top of this page.</span></div>` : ''}
           <div class="fm-tpls" id="fe-kinds">${kinds.map(([k, l, d]) => `<button type="button" class="fm-tpl ${k === embedKind ? 'on' : ''}" data-kind="${k}"><b>${l}</b><small>${d}</small></button>`).join('')}</div>
           ${embedKind === 'popup' ? row('Show after', `<input type="number" min="0" max="120" id="fe-delay" value="${popupDelay}" style="width:90px"> seconds`) : ''}
           <div class="field"><label>${embedKind === 'link' ? 'Your link' : 'Paste this on your website'}</label><textarea id="fe-code" readonly rows="${embedKind === 'html' ? 10 : 3}"></textarea><div class="row" style="margin-top:6px"><button class="primary" id="fe-copy">Copy</button>${embedKind === 'link' ? `<a class="btn" href="${esc(base)}/f/${esc(F.ref)}" target="_blank" rel="noopener">Open</a>` : ''}</div></div>
@@ -204,8 +243,8 @@ export function initForms(h) {
       if (embedKind === 'link') return u;
       if (embedKind === 'popup') return `<script src="${base}/f/embed.js" data-form="${F.ref}" data-mode="popup" data-delay="${popupDelay}"></script>`;
       if (embedKind === 'inline') return `<script src="${base}/f/embed.js" data-form="${F.ref}"></script>`;
-      const inputs = [F.ask_name && '  <input type="text" name="first_name" placeholder="First name">', ...F.fields.map((x) => (x.type === 'textarea' ? `  <textarea name="${x.key}" rows="4" placeholder="${x.label}"${x.required ? ' required' : ''}></textarea>` : x.type === 'date' ? `  <label>${x.label} <input type="date" name="${x.key}"${x.required ? ' required' : ''}></label>` : x.type === 'multi' ? (x.options || []).map((o) => `  <label><input type="checkbox" name="${x.key}" value="${o}"> ${o}</label>`).join('\n') : x.type === 'select' ? `  <select name="${x.key}"${x.required ? ' required' : ''}><option value="">${x.label}</option>${(x.options || []).map((o) => `<option>${o}</option>`).join('')}</select>` : x.type === 'checkbox' ? `  <label><input type="checkbox" name="${x.key}" value="Yes"${x.required ? ' required' : ''}> ${x.label}</label>` : `  <input type="${x.type === 'tel' ? 'tel' : 'text'}" name="${x.key}" placeholder="${x.label}"${x.required ? ' required' : ''}>`)), '  <input type="email" name="email" placeholder="Your email" required>', F.consent_text && `  <label><input type="checkbox" name="consent" value="1" required> ${F.consent_text}</label>`].filter(Boolean);
-      return `<form action="${u}" method="post">\n${inputs.join('\n')}\n  <button type="submit">${F.button_text}</button>\n</form>`;
+      const inputs = [F.ask_name && '  <input type="text" name="first_name" placeholder="First name">', ...F.fields.map((x) => (x.type === 'textarea' ? `  <textarea name="${x.key}" rows="4" placeholder="${esc(x.label)}"${x.required ? ' required' : ''}></textarea>` : x.type === 'date' ? `  <label>${esc(x.label)} <input type="date" name="${x.key}"${x.required ? ' required' : ''}></label>` : x.type === 'multi' ? (x.options || []).map((o) => `  <label><input type="checkbox" name="${x.key}" value="${esc(o)}"> ${esc(o)}</label>`).join('\n') : x.type === 'select' ? `  <select name="${x.key}"${x.required ? ' required' : ''}><option value="">${esc(x.label)}</option>${(x.options || []).map((o) => `<option>${esc(o)}</option>`).join('')}</select>` : x.type === 'checkbox' ? `  <label><input type="checkbox" name="${x.key}" value="Yes"${x.required ? ' required' : ''}> ${esc(x.label)}</label>` : `  <input type="${x.type === 'tel' ? 'tel' : 'text'}" name="${x.key}" placeholder="${esc(x.label)}"${x.required ? ' required' : ''}>`)), '  <input type="email" name="email" placeholder="Your email" required>', F.consent_text && `  <label><input type="checkbox" name="consent" value="1" required> ${esc(F.consent_text)}</label>`].filter(Boolean);
+      return `<form action="${u}" method="post">\n${inputs.join('\n')}\n  <button type="submit">${esc(F.button_text)}</button>\n</form>`;
     };
 
     // ----- share links and QR codes: one tagged link per place, so the results show which place works
@@ -235,8 +274,9 @@ export function initForms(h) {
     function draw() {
       const pane = $('#fe-pane'); if (!pane) return;
       pane.innerHTML = T[tab]();
-      $$('#fe-tabs .tab').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+      $$('#fe-tabs .tab').forEach((b) => { b.classList.toggle('on', b.dataset.tab === tab); b.setAttribute('aria-selected', b.dataset.tab === tab); });
       paintBits();
+      $$('.field', pane).forEach((w) => { const l = w.querySelector(':scope > label'), c = w.querySelector('input,select,textarea'); if (l && c && !l.contains(c) && !c.getAttribute('aria-label')) c.setAttribute('aria-label', l.textContent.trim()); });
       if (tab === 'share') paintShare();
     }
 
@@ -282,7 +322,7 @@ export function initForms(h) {
     $('#fe-code', pane)?.addEventListener('focus', (e) => e.target.select());
     pane.addEventListener('focusin', (e) => { if (e.target.id === 'fe-code') e.target.select(); });
     $('#fe-tabs').onclick = (e) => { const b = e.target.closest('[data-tab]'); if (!b) return; tab = b.dataset.tab; history.replaceState(null, '', `#/form/${F.id}/${tab}`); draw(); };
-    $('#fe-name').addEventListener('input', (e) => { F.name = e.target.value; changed(); });
+    $('#fe-name').addEventListener('input', (e) => { F.name = e.target.value; $('#fe-h1').textContent = F.name; changed(); });
     $('#fe-on').onclick = () => { F.status = F.status === 'off' ? 'on' : 'off'; changed(); toast(F.status === 'off' ? 'Form turned off. Visitors will see “Signups are closed”.' : 'Form is on.'); if (tab === 'embed') draw(); };
     $('#fe-dev').onclick = (e) => { const b = e.target.closest('[data-d]'); if (!b) return; device = b.dataset.d; $$('#fe-dev button').forEach((x) => x.classList.toggle('on', x === b)); $('#fe-fr').className = 'fe-frame ' + device; };
 

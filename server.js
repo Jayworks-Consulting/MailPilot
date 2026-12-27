@@ -3,11 +3,10 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ImapFlow } from 'imapflow';
-import { simpleParser } from 'mailparser';
+import { ImapFlow, simpleParser } from './lib/lazy.js';
 import { keyInfo, exportKey } from './lib/secrets.js';
 import { aiSettings, saveAiConfig, listModels, writeHelp } from './lib/ai.js';
-import { inRoot, sealSecret, sealStoredSecrets, sealBackupFiles, db, all, get, run, tx, now, getSetting, setSetting, suppress, unsuppress, outboxDir, closeAllDbs, maintenance, DATA_DIR, activeWorkspaces, currentWs, inWorkspace, workspaceExists, listWorkspaces, createWorkspace, updateWorkspace, updateWorkspaceMeta, deleteWorkspace, workspaceDb, breathe } from './lib/db.js';
+import { inRoot, sealSecret, sealStoredSecrets, sealBackupFiles, db, all, get, run, tx, now, getSetting, setSetting, suppress, unsuppress, outboxDir, closeAllDbs, maintenance, DATA_DIR, activeWorkspaces, currentWs, inWorkspace, workspaceExists, listWorkspaces, createWorkspace, updateWorkspace, updateWorkspaceMeta, deleteWorkspace, workspaceDb, breathe, cached } from './lib/db.js';
 import { checkDomain, verifyMany } from './lib/deliverability.js';
 import { scanAll, applyBounce } from './lib/bounces.js';
 import { checkTargets } from './lib/blocklist.js';
@@ -16,9 +15,9 @@ import { healthReport, delivSettings, saveDelivSettings, rememberDomain, remembe
 import { discover } from './lib/autoconfig.js';
 import { checkImages, fixImages } from './lib/imagecare.js';
 import { popList, popGet, popTest } from './lib/pop3.js';
-import { segmentContacts, validateRules } from './lib/segments.js';
+import { segmentContacts, segmentCount, validateRules } from './lib/segments.js';
 import { spamScore } from './lib/spam.js';
-import { buildReport, rangeFromQuery } from './lib/report.js';
+import { buildReport, rangeFromQuery, eventCounts } from './lib/report.js';
 import { buildAnalytics } from './lib/analytics.js';
 import { buildSearch, normSubject, snippetOf, hasAttachmentIn, unsubscribeOf, inlineImages, addrList, rawMessage, prefsOf, setPrefs, wantsSentCopy } from './lib/inbox.js';
 import { lookupIp, geoEnabled, geoStatus, startDownload, removeGeo, setGeoEnabled, ipBytes } from './lib/geo.js';
@@ -91,6 +90,11 @@ const readBinary = (req, max) => new Promise((resolve, reject) => {
   req.on('error', reject);
 });
 const isEmail = (s) => /^[^\s@<>()[\],;:"]+@[^\s@<>()[\],;:"]+\.[A-Za-z]{2,}$/.test(s);
+/** A JSON body that should be an object. Anything else ("null", a number, broken JSON) counts as empty. */
+const jsonBody = (raw) => { const v = safeJson(raw, {}); return v && typeof v === 'object' ? v : {}; };
+/** A programming, database or file error: logged, never shown, because the text can name tables and folders. */
+const internalError = (e) => !e.status && !e.friendly && !e.cause && (e instanceof TypeError || e instanceof RangeError || e instanceof ReferenceError || e instanceof SyntaxError || e.code === 'ERR_SQLITE_ERROR' || !!(e.syscall && e.path));
+const publicError = (e) => !internalError(e) ? e.message || 'Server error' : /UNIQUE constraint/.test(e.message) ? 'That already exists.' : 'Something went wrong. Please check what you entered and try again.';
 const cleanAccount = (a) => ({ ...a, pass: a.pass ? MASK : '', warmup_day: warmupDay(a), warmup_cap: warmupCap(a), effective_cap: effectiveCap(a), sent_today: sentToday(a.id) });
 
 function parseCSV(text) {
@@ -102,7 +106,7 @@ function parseCSV(text) {
     const ch = text[i];
     if (q) {
       if (ch === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += ch;
-    } else if (ch === '"') q = true;
+    } else if (ch === '"' && !cur.trim()) { q = true; cur = ''; }   // a stray quote inside a value (5" pipe) is just a character
     else if (ch === delim) { row.push(cur); cur = ''; }
     else if (ch === '\n' || ch === '\r') {
       if (ch === '\r' && text[i + 1] === '\n') i++;
@@ -133,19 +137,21 @@ const ROLLBACK = new Error('dry run');
 const IMPORT_BATCH = 300;   // rows saved between two chances to answer other requests
 async function importContacts({ csv, listId, newListName, tags, mode = 'add', dryRun = false }) {
   mode = Object.prototype.hasOwnProperty.call(IMPORT_MODES, mode) ? mode : 'add';
-  const rows = parseCSV(csv);
-  if (!rows.length) throw new Error('No rows found. Paste a list of emails or a CSV with an "email" column.');
+  const rows = parseCSV(String(csv ?? ''));
+  need(rows.length, 'No rows found. Paste a list of emails or a CSV with an "email" column.');
   let header = null;
   if (!rows[0].some((c) => c.includes('@'))) header = rows.shift().map(snake);
   const firstRow = header ? 2 : 1;
   const col = (names) => header ? header.findIndex((h) => names.includes(h)) : -1;
   let ie = header ? col(['email', 'e_mail', 'email_address', 'emailaddress', 'mail']) : -1;
-  if (header && ie < 0) throw new Error('Could not find an "email" column in the header row.');
+  need(!header || ie >= 0, 'Could not find an "email" column in the header row.');
   const ifn = col(['first_name', 'firstname', 'fname', 'first', 'given_name']);
   const iln = col(['last_name', 'lastname', 'lname', 'last', 'surname', 'family_name']);
   const iname = col(['name', 'full_name', 'fullname']);
   const itags = col(['tags', 'tag']);
   const iphone = col(['phone', 'mobile', 'phone_number', 'phonenumber', 'cell', 'whatsapp', 'telephone']);
+  const istatus = col(['status', 'email_status', 'subscription_status']);   // a file from MailPilot or another tool says who already said no
+  const ADDED_BY_US = ['status', 'signed_up_from', 'agreed_at', 'agreed_from_address'];   // columns of our own export, not details about the person
   const used = new Set([ie, ifn, iln, iname, itags, iphone]);
   const changesPeople = ['add', 'new', 'overwrite'].includes(mode);
   need(mode !== 'remove' || listId, 'Pick the list to remove these people from.');
@@ -158,7 +164,10 @@ async function importContacts({ csv, listId, newListName, tags, mode = 'add', dr
   const seen = new Set();
   const touched = [], tagEvents = [];
   let lid = listId ? Number(listId) : null;
-  if (changesPeople && !lid && newListName && !dryRun) lid = Number(run('INSERT INTO lists(name,created_at) VALUES(?,?)', String(newListName).trim(), now()).lastInsertRowid);
+  if (changesPeople && !lid && newListName && !dryRun) {    // a list of that name is used, not doubled
+    lid = get('SELECT id FROM lists WHERE LOWER(name)=LOWER(?)', String(newListName).trim())?.id
+      || Number(run('INSERT INTO lists(name,created_at) VALUES(?,?)', String(newListName).trim(), now()).lastInsertRowid);
+  }
   const importRow = (r, n) => {
         const rowNo = n + firstRow;
         let email = (header ? r[ie] : r.find((c) => c.includes('@')) ?? r[0] ?? '').trim().toLowerCase();
@@ -189,6 +198,8 @@ async function importContacts({ csv, listId, newListName, tags, mode = 'add', dr
         }
 
         // ---- modes that add people
+        const said = istatus >= 0 ? (r[istatus] || '').trim().toLowerCase() : '';
+        const gone = /^(unsubscribed|opted[ _-]?out)$/.test(said) ? 'unsubscribed' : /^(bounced|hard[ _-]?bounced?|cleaned|complained|complaint|spam)$/.test(said) ? 'bounced' : '';
         if (blockedBefore(email)) { res.suppressed++; problem(rowNo, email, 'Unsubscribed or bounced before, never re-added'); return; }
         if (!checkEmail(email, priv).ok) { res.blocked++; if (res.blockedSamples.length < 5) res.blockedSamples.push(email); problem(rowNo, email, 'Blocked by your signup protection rules'); return; }
         if (ex && mode === 'new') {
@@ -200,7 +211,7 @@ async function importContacts({ csv, listId, newListName, tags, mode = 'add', dr
         if (iname >= 0 && !fn && !ln) { const parts = (r[iname] || '').trim().split(/\s+/); fn = parts.shift() || ''; ln = parts.join(' '); }
         const phone = iphone >= 0 ? texts.normalizePhone(r[iphone], texts.textSettings().country) : '';          // a number only; being on the list does not mean they agreed to texts
         const fields = {};
-        if (header) header.forEach((h, i) => { if (!used.has(i) && h && (r[i] || '').trim()) fields[h] = r[i].trim(); });
+        if (header) header.forEach((h, i) => { if (!used.has(i) && h && !(header.includes('signed_up_from') && ADDED_BY_US.includes(h)) && !(i === istatus && gone) && (r[i] || '').trim()) fields[h] = r[i].trim(); });
         const rowTags = [tags, itags >= 0 ? r[itags] : ''].filter(Boolean).join(',').split(/[,;|]/).map((t) => t.trim()).filter(Boolean);
         let cid;
         if (ex) {
@@ -219,6 +230,12 @@ async function importContacts({ csv, listId, newListName, tags, mode = 'add', dr
           if (phone) run('UPDATE contacts SET phone=? WHERE id=?', phone, cid);
           res.added++;
           for (const t of new Set(rowTags)) tagEvents.push([cid, t]);
+        }
+        if (gone) {                         // never email someone the file marks as unsubscribed or bounced
+          run('UPDATE contacts SET status=? WHERE id=?', gone, cid);
+          suppress(email, gone === 'bounced' ? 'bounce' : 'unsubscribe');
+          res.skippedUnsubscribed++; problem(rowNo, email, `Marked as ${gone} in the file, so they will not be emailed`);
+          return;
         }
         if (changesPeople && (lid || dryRun)) { if (lid) run('INSERT OR IGNORE INTO list_members(list_id,contact_id) VALUES(?,?)', lid, cid); touched.push(cid); }
   };
@@ -241,35 +258,36 @@ async function importContacts({ csv, listId, newListName, tags, mode = 'add', dr
   return res;
 }
 
-function campaignStats(id) {
-  const q = (sql, ...p) => get(sql, ...p).n;
-  const sent = q("SELECT COUNT(*) n FROM messages WHERE campaign_id=? AND status='sent'", id);
-  const stats = {
-    total: q('SELECT COUNT(*) n FROM messages WHERE campaign_id=?', id),
-    queued: q("SELECT COUNT(*) n FROM messages WHERE campaign_id=? AND status IN ('queued','held')", id),
-    held: q("SELECT COUNT(*) n FROM messages WHERE campaign_id=? AND status='held'", id),
-    sent,
-    failed: q("SELECT COUNT(*) n FROM messages WHERE campaign_id=? AND status IN ('failed')", id),
-    bounced: q("SELECT COUNT(*) n FROM messages WHERE campaign_id=? AND status='bounced'", id),
-    opens: q("SELECT COUNT(DISTINCT message_id) n FROM events WHERE campaign_id=? AND type='open'", id),
-    clicks: q("SELECT COUNT(DISTINCT message_id) n FROM events WHERE campaign_id=? AND type='click'", id),
-    unsubs: q("SELECT COUNT(DISTINCT message_id) n FROM events WHERE campaign_id=? AND type='unsub'", id),
-    complaints: q("SELECT COUNT(DISTINCT message_id) n FROM events WHERE campaign_id=? AND type='complaint'", id),
+// the numbers of one campaign, or of all of them at once (id left out): three passes however many campaigns there are
+function campaignStatsFor(id) {
+  const one = id === undefined ? [] : [id], only = (none) => (one.length ? 'WHERE campaign_id=?' : none);
+  const msgs = new Map(), evs = new Map();
+  for (const r of all(`SELECT campaign_id c, status, variant, COUNT(*) n FROM messages ${only('WHERE campaign_id IS NOT NULL')} GROUP BY 1, 2, 3`, ...one)) (msgs.get(r.c) || msgs.set(r.c, []).get(r.c)).push(r);
+  for (const r of all(`SELECT campaign_id c, type, COUNT(DISTINCT message_id) n FROM events ${only('')} GROUP BY 1, 2`, ...one)) evs.set(`${r.c}:${r.type}`, r.n);
+  return (cid) => {
+    const rows = msgs.get(Number(cid)) || [], ev = (type) => evs.get(`${Number(cid)}:${type}`) || 0;
+    const count = (...st) => rows.reduce((t, r) => (st.includes(r.status) ? t + r.n : t), 0);
+    const sentOf = (v) => rows.reduce((t, r) => (r.status === 'sent' && r.variant === v ? t + r.n : t), 0);
+    const stats = {
+      total: rows.reduce((t, r) => t + r.n, 0), queued: count('queued', 'held'), held: count('held'), sent: count('sent'), failed: count('failed'), bounced: count('bounced'),
+      opens: ev('open'), clicks: ev('click'), unsubs: ev('unsub'), complaints: ev('complaint'),
+    };
+    const variants = {}, split = rows.some((r) => r.variant === 'B');   // without a B version every open belongs to A
+    for (const v of ['A', 'B']) {
+      const sent = sentOf(v);
+      if (!sent) continue;
+      variants[v] = { sent, opens: split ? get("SELECT COUNT(DISTINCT e.message_id) n FROM events e JOIN messages m ON m.id=e.message_id WHERE e.campaign_id=? AND e.type='open' AND m.variant=?", cid, v).n : stats.opens };
+    }
+    stats.variants = variants;
+    return stats;
   };
-  const variants = {};
-  for (const v of ['A', 'B']) {
-    const s = q("SELECT COUNT(*) n FROM messages WHERE campaign_id=? AND status='sent' AND variant=?", id, v);
-    if (!s) continue;
-    variants[v] = { sent: s, opens: q("SELECT COUNT(DISTINCT e.message_id) n FROM events e JOIN messages m ON m.id=e.message_id WHERE e.campaign_id=? AND e.type='open' AND m.variant=?", id, v) };
-  }
-  stats.variants = variants;
-  return stats;
 }
+const campaignStats = (id) => campaignStatsFor(id)(id);
 
 // ---------- IMAP inbox ----------
 async function withImap(acc, fn) {
   if (!acc.imap_host) throw new Error('This account has no incoming (IMAP) server set. Add one in Settings.');
-  const client = new ImapFlow({
+  const client = new (ImapFlow())({
     host: acc.imap_host, port: acc.imap_port || 993, secure: !!acc.imap_secure,
     auth: { user: acc.user, pass: acc.pass }, logger: false,
   });
@@ -282,6 +300,14 @@ async function withImap(acc, fn) {
 const routes = [];
 const route = (method, pattern, handler) => routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), handler });
 const need = (v, msg) => { if (!v) { const e = new Error(msg); e.status = 400; throw e; } return v; };
+/** The JSON a request sent. Anything that is not a JSON object or list is the sender's mistake, not a server error. */
+function parseBody(raw) {
+  if (!raw.trim()) return {};
+  let b; try { b = JSON.parse(raw); } catch { b = null; }
+  return need(b && typeof b === 'object' && b, 'That request could not be read. Send it as JSON.');
+}
+// errors that only happen when a field has the wrong type or points at something that is not there
+const BAD_INPUT = /is not a function|cannot be bound|constraint failed|datatype mismatch|Cannot read properties of|must be of type/;
 
 // settings
 route('GET', '/api/settings', () => ({
@@ -349,6 +375,7 @@ route('GET', '/api/diagnostics', ({ allowed }) => {
   return { source_url: SOURCE_URL, version: ver || 'unknown', node: process.version, platform: `${process.platform} ${process.arch}`, uptime: fmt(process.uptime()), data_dir: DATA_DIR, data_mb: Math.max(0.1, Math.round(bytes / 1048576 * 10) / 10), clients: live.length, contacts, queued, sent_24h: sent24, public_url: url, public_ok: !/localhost|127\.0\.0\.1|\[::1\]/i.test(url), protected: !!(adminHash() || googleOn()), encrypted: !!keyInfo()?.on, backup_last: bk?.last_day || '', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone };
 });
 route('PUT', '/api/settings', ({ body }) => {
+  for (const k of ['base_url', 'company_address', 'alert_email']) need(body[k] === undefined || typeof body[k] === 'string', 'That setting must be text.');
   if (body.base_url !== undefined) setSetting('base_url', body.base_url.trim().replace(/\/$/, ''));
   if (body.company_address !== undefined) setSetting('company_address', body.company_address.trim());
   if (body.alert_email !== undefined) setSetting('alert_email', body.alert_email.trim());
@@ -401,7 +428,7 @@ route('GET', '/api/sending', () => sendingState());
 route('POST', '/api/sending/resume', ({ actor }) => { need(isPaused(), 'Sending is not paused.'); resumeSending(actor); return { ok: true }; });
 route('GET', '/api/activity', ({ query }) => ({ rows: recentActivity({ ws: Number(query.client) || 0, limit: Number(query.limit) || 200, before: Number(query.before) || 0 }), clients: listWorkspaces().map((w) => ({ id: w.id, name: w.name })) }));
 route('GET', '/api/activity/export', () => {
-  const cell = (v) => { const t = String(v ?? '').replace(/"/g, '""'); return `"${/^[=+\-@]/.test(t) ? "'" + t : t}"`; };    // a spreadsheet must never run a cell as a formula
+  const cell = (v) => { const t = String(v ?? '').replace(/"/g, '""'); return `"${/^[=+\-@\t\r]/.test(t) ? "'" + t : t}"`; };    // a spreadsheet must never run a cell as a formula
   const lines = recentActivity({ limit: 1000 }).map((r) => [new Date(r.at).toISOString(), r.client, r.who, r.role, r.action, r.detail].map(cell).join(','));
   return { __raw: ['When,Client,Who,Role,What,Detail', ...lines].join('\r\n'), type: 'text/csv', filename: 'mailpilot-activity.csv' };
 });
@@ -410,11 +437,15 @@ const accFields = ['name', 'type', 'host', 'port', 'secure', 'user', 'pass', 'fr
 route('POST', '/api/accounts', ({ body }) => {
   need(body.name, 'Give the account a name.');
   parseAddresses(body.from_extra);
-  if (body.type !== 'sink') need(isEmail(body.from_email || ''), 'Enter a valid "From" email address.');
-  const vals = accFields.map((f) => (body[f] === undefined ? null : typeof body[f] === 'boolean' ? +body[f] : f === 'pass' ? sealSecret(body[f]) : body[f]));
-  const r = run(`INSERT INTO accounts(${accFields.join(',')},created_at) VALUES(${accFields.map(() => '?').join(',')},?)`, ...vals, now());
+  const type = body.type || 'smtp';
+  need(['smtp', 'sink', 'sendgrid', 'brevo', 'zeptomail', 'mailgun', 'ses'].includes(type), 'Choose what kind of sending account this is.');
+  if (type !== 'sink') need(isEmail(body.from_email || ''), 'Enter a valid "From" email address.');
+  const row = { ...body, type };
+  const given = accFields.filter((f) => row[f] !== undefined && row[f] !== null);
+  const vals = given.map((f) => (typeof row[f] === 'boolean' ? +row[f] : f === 'pass' ? sealSecret(row[f]) : row[f]));
+  const r = run(`INSERT INTO accounts(${[...given, 'created_at'].join(',')}) VALUES(${[...given, 'created_at'].map(() => '?').join(',')})`, ...vals, now());
   if (body.warmup) run('UPDATE accounts SET warmup_start=? WHERE id=?', now(), r.lastInsertRowid);
-  return get('SELECT * FROM accounts WHERE id=?', r.lastInsertRowid);
+  return cleanAccount(get('SELECT * FROM accounts WHERE id=?', r.lastInsertRowid));
 });
 route('PUT', '/api/accounts/:id', ({ params, body }) => {
   const cur = need(get('SELECT * FROM accounts WHERE id=?', params.id), 'Not found');
@@ -427,7 +458,18 @@ route('PUT', '/api/accounts/:id', ({ params, body }) => {
   if (['host', 'port', 'user', 'pass', 'secure'].some((k) => body[k] !== undefined && String(body[k]) !== String(cur[k]))) recheckAccount(Number(params.id)).catch(() => {});
   return { ok: true };
 });
-route('DELETE', '/api/accounts/:id', ({ params }) => { run('DELETE FROM accounts WHERE id=?', params.id); dropTransport(Number(params.id)); return { ok: true }; });
+route('DELETE', '/api/accounts/:id', ({ params }) => {
+  const busy = all("SELECT name FROM campaigns WHERE account_id=? AND status IN ('sending','paused')", params.id);
+  need(!busy.length, `“${busy[0]?.name}” is still being sent from this account. Let it finish or stop it first.`);
+  tx(() => {   // the next account added gets this number again, so nothing may keep pointing at it
+    for (const table of ['campaigns', 'automations', 'forms']) run(`UPDATE ${table} SET account_id=NULL WHERE account_id=?${table === 'campaigns' ? " AND status<>'sent'" : ''}`, params.id);
+    run("UPDATE messages SET status='failed', error='Sending account was deleted' WHERE account_id=? AND status='queued'", params.id);
+    run('DELETE FROM inbox_snooze WHERE account_id=?', params.id);
+    run('DELETE FROM accounts WHERE id=?', params.id);
+  });
+  dropTransport(Number(params.id));
+  return { ok: true };
+});
 route('POST', '/api/accounts/discover', async ({ body }) => discover(body.email));
 route('POST', '/api/accounts/:id/test', async ({ params }) => {
   const acc = need(get('SELECT * FROM accounts WHERE id=?', params.id), 'Not found');
@@ -478,7 +520,33 @@ route('PUT', '/api/privacy', ({ body }) => savePrivacy(body));
 const inUse = (key, id) => [...all("SELECT name, audience FROM campaigns WHERE status<>'sent' AND COALESCE(status,'')<>'cancelled'"), ...all("SELECT name, audience FROM text_campaigns WHERE status<>'sent' AND COALESCE(status,'')<>'cancelled'")]
   .filter((c) => (safeJson(c.audience, {})[key] || []).map(Number).includes(Number(id))).map((c) => `“${c.name}”`);
 const mustBeFree = (names, what) => need(!names.length, `This ${what} is used by ${names.slice(0, 3).join(', ')}${names.length > 3 ? ' and others' : ''}. Take it out of the audience there first.`);
-route('DELETE', '/api/lists/:id', ({ params }) => { mustBeFree(inUse('excludeLists', params.id), 'list'); const n = get('SELECT COUNT(*) n FROM list_members WHERE list_id=?', params.id).n; run('DELETE FROM lists WHERE id=?', params.id); return { ok: true, people: n }; });
+/** Does anything in these rules, steps or settings point at list `id`? */
+const pointsAtList = (v, id) => !!v && typeof v === 'object' && (Number(v.list_id) === id
+  || (v.type === 'list' && (Number(v.add) === id || Number(v.remove) === id))
+  || (['in_list', 'not_in_list'].some((k) => v.type === k || v.field === k || v.kind === k) && Number(v.id) === id)
+  || Object.values(v).some((x) => pointsAtList(x, id)));
+route('DELETE', '/api/lists/:id', ({ params }) => {
+  const id = Number(params.id);
+  mustBeFree(inUse('excludeLists', id), 'list');
+  const used = [
+    ...all('SELECT name FROM forms WHERE list_id=?', id).map((f) => `the form “${f.name}”`),
+    ...all('SELECT * FROM automations').filter((a) => Number(a.trigger_list_id) === id || pointsAtList(safeJson(a.steps, []), id) || pointsAtList(safeJson(a.config, {}), id)).map((a) => `the automation “${a.name}”`),
+    ...all('SELECT name, rules FROM segments').filter((g) => pointsAtList(safeJson(g.rules, []), id)).map((g) => `the segment “${g.name}”`),
+  ];
+  need(!used.length, `This list is used by ${used.slice(0, 3).join(', ')}${used.length > 3 ? ' and others' : ''}. Change that first, or merge the list into another one.`);
+  const n = get('SELECT COUNT(*) n FROM list_members WHERE list_id=?', id).n;
+  tx(() => {
+    // the next list made gets this number again, so no campaign may keep pointing at it
+    for (const table of ['campaigns', 'text_campaigns']) for (const c of all(`SELECT id, audience FROM ${table}`)) {
+      const aud = safeJson(c.audience, {});
+      let changed = false;
+      for (const k of ['lists', 'excludeLists']) if (Array.isArray(aud[k]) && aud[k].map(Number).includes(id)) { aud[k] = aud[k].filter((x) => Number(x) !== id); changed = true; }
+      if (changed) run(`UPDATE ${table} SET audience=? WHERE id=?`, JSON.stringify(aud), c.id);
+    }
+    run('DELETE FROM lists WHERE id=?', id);
+  });
+  return { ok: true, people: n };
+});
 // merge one list into another: everyone moves across, the old list goes away, and forms / automations / campaigns that used it now use the other one
 route('POST', '/api/lists/:id/merge', ({ params, body }) => {
   const from = Number(params.id), into = Number(body.into);
@@ -524,7 +592,7 @@ function engagement(contactId) {
 }
 function contactWhere(q) {
   const where = ['1=1'], p = [];
-  if (q.q) { where.push('(c.email LIKE ? OR c.first_name LIKE ? OR c.last_name LIKE ? OR c.tags LIKE ?)'); const s = `%${q.q}%`; p.push(s, s, s, s); }
+  if (q.q) { where.push("(c.email LIKE ? ESCAPE '\\' OR c.first_name LIKE ? ESCAPE '\\' OR c.last_name LIKE ? ESCAPE '\\' OR c.tags LIKE ? ESCAPE '\\')"); const s = `%${String(q.q).replace(/[\\%_]/g, '\\$&')}%`; p.push(s, s, s, s); }   // _ and % are ordinary characters in a search
   if (q.list) { where.push('c.id IN (SELECT contact_id FROM list_members WHERE list_id=?)'); p.push(q.list); }
   if (q.status) { where.push('c.status=?'); p.push(q.status); }
   if (q.country) { where.push('c.country=?'); p.push(String(q.country).toUpperCase().slice(0, 2)); }
@@ -534,40 +602,53 @@ function contactWhere(q) {
 const CONTACT_SORTS = { oldest: 'c.id ASC', email: 'LOWER(c.email) ASC', name: "(CASE WHEN TRIM(c.first_name||c.last_name)='' THEN 1 ELSE 0 END), LOWER(TRIM(c.first_name||' '||c.last_name)) ASC, LOWER(c.email) ASC" };
 route('GET', '/api/contacts', ({ query }) => {
   const { where, p } = contactWhere(query);
-  const limit = Math.min(Number(query.limit) || 50, 500), offset = (Math.max(Number(query.page) || 1, 1) - 1) * limit;
+  const limit = Math.min(Math.max(Math.floor(Number(query.limit)) || 50, 1), 500), offset = (Math.min(Math.max(Math.floor(Number(query.page)) || 1, 1), 1e7) - 1) * limit;
   const total = get(`SELECT COUNT(*) n FROM contacts c WHERE ${where}`, ...p).n;
   const since = Date.now() - 90 * 86400000;
   const byScore = query.sort === 'score';
-  const rows = all(`SELECT c.*, (SELECT group_concat(list_id) FROM list_members WHERE contact_id=c.id) AS list_ids FROM contacts c WHERE ${where}
-    ORDER BY ${byScore ? "(MIN(10,(SELECT COUNT(DISTINCT message_id) FROM events WHERE contact_id=c.id AND type='open' AND created_at>=?)) + 3*MIN(10,(SELECT COUNT(DISTINCT message_id) FROM events WHERE contact_id=c.id AND type='click' AND created_at>=?))) DESC, c.id DESC" : (CONTACT_SORTS[query.sort] || 'c.id DESC')} LIMIT ? OFFSET ?`, ...p, ...(byScore ? [since, since] : []), limit, offset);
+  // sorting by score adds up everyone's opens and clicks in one pass: asking per contact took many seconds on a large list
+  const scores = `LEFT JOIN (SELECT contact_id, MIN(10, COUNT(DISTINCT CASE WHEN type='open' THEN message_id END)) + 3 * MIN(10, COUNT(DISTINCT CASE WHEN type='click' THEN message_id END)) AS s
+    FROM events WHERE type IN ('open','click') AND created_at>=? GROUP BY contact_id) es ON es.contact_id=c.id`;
+  const rows = all(`SELECT c.*, (SELECT group_concat(list_id) FROM list_members WHERE contact_id=c.id) AS list_ids FROM contacts c ${byScore ? scores : ''} WHERE ${where}
+    ORDER BY ${byScore ? 'COALESCE(es.s,0) DESC, c.id DESC' : (CONTACT_SORTS[query.sort] || 'c.id DESC')} LIMIT ? OFFSET ?`, ...(byScore ? [since] : []), ...p, limit, offset);
   return { total, rows: rows.map((r) => ({ ...r, fields: safeJson(r.fields, {}), list_ids: r.list_ids ? r.list_ids.split(',').map(Number) : [], score: engagement(r.id).score })) };
 });
 const cleanPhone = (v) => { const s = String(v ?? '').trim(); if (!s) return ''; const p = texts.normalizePhone(s, texts.textSettings().country); need(p, 'That phone number does not look right. Write it with the country code, like +2348012345678.'); return p; };
+/** The lists a contact is to be on: checked before anything is written, so a list deleted in another tab cannot leave a half-saved contact. */
+const listIdsOf = (v) => {
+  need(Array.isArray(v), 'Choose lists from the menu.');
+  const ids = [...new Set(v.map(Number))];
+  need(ids.every((l) => get('SELECT 1 x FROM lists WHERE id=?', l || 0)), 'One of those lists no longer exists. Reload the page and try again.');
+  return ids;
+};
 route('POST', '/api/contacts', ({ body }) => {
   const email = (body.email || '').trim().toLowerCase();
   need(isEmail(email), 'That email address does not look valid.');
   if (get('SELECT 1 x FROM contacts WHERE email=?', email)) { const e = new Error('That contact already exists.'); e.status = 409; throw e; }
-  const phone = cleanPhone(body.phone);
+  const phone = cleanPhone(body.phone), lists = body.list_ids == null ? [] : listIdsOf(body.list_ids);
   const id = Number(run('INSERT INTO contacts(email,first_name,last_name,fields,tags,phone,created_at) VALUES(?,?,?,?,?,?,?)',
     email, body.first_name || '', body.last_name || '', JSON.stringify(body.fields || {}), body.tags || '', phone, now()).lastInsertRowid);
-  for (const l of body.list_ids || []) run('INSERT OR IGNORE INTO list_members(list_id,contact_id) VALUES(?,?)', l, id);
-  for (const l of body.list_ids || []) enrollInAutomations(l, [id]);
+  for (const l of lists) run('INSERT OR IGNORE INTO list_members(list_id,contact_id) VALUES(?,?)', l, id);
+  for (const l of lists) enrollInAutomations(l, [id]);
   for (const t of tagList(body.tags)) { emit('tag_added', { contact_id: id, tag: t }); fireTrigger('tag_added', id, { tag: t }); }
   emit('subscribed', { contact_id: id, email, source: 'manual' });
   return { id };
 });
 route('PUT', '/api/contacts/:id', ({ params, body }) => {
   const cur = need(get('SELECT * FROM contacts WHERE id=?', params.id), 'Not found');
+  need(!body.status || body.status === cur.status || ['subscribed', 'unsubscribed', 'bounced', 'pending'].includes(body.status), 'Unknown status.');
+  if (body.phone !== undefined) cleanPhone(body.phone);                     // refuse a bad number before anything is saved
+  const lists = body.list_ids ? listIdsOf(body.list_ids) : null;
   run('UPDATE contacts SET first_name=?, last_name=?, fields=?, tags=?, status=? WHERE id=?',
     body.first_name ?? cur.first_name, body.last_name ?? cur.last_name, JSON.stringify(body.fields ?? safeJson(cur.fields, {})), body.tags ?? cur.tags, body.status ?? cur.status, params.id);
   { const had = new Set(tagList(cur.tags).map((t) => t.toLowerCase())); for (const t of tagList(body.tags ?? cur.tags)) if (!had.has(t.toLowerCase())) { emit('tag_added', { contact_id: Number(params.id), tag: t }); fireTrigger('tag_added', Number(params.id), { tag: t }); } }
   if (body.notes !== undefined) run('UPDATE contacts SET notes=? WHERE id=?', String(body.notes).slice(0, 5000), params.id);
   if (body.phone !== undefined) { const p = cleanPhone(body.phone); if (p !== (cur.phone || '')) { run("UPDATE contacts SET phone=?, sms_status=CASE WHEN ?='' THEN 'none' ELSE sms_status END, wa_status=CASE WHEN ?='' THEN 'none' ELSE wa_status END WHERE id=?", p, p, p, params.id); } }
   if (body.status && body.status !== cur.status) { if (body.status === 'subscribed') unsuppress(cur.email); else suppress(cur.email, body.status === 'bounced' ? 'bounce' : 'unsubscribe'); }
-  if (body.list_ids) {
+  if (lists) {
     const before = new Set(all('SELECT list_id FROM list_members WHERE contact_id=?', params.id).map((r) => r.list_id));
     run('DELETE FROM list_members WHERE contact_id=?', params.id);
-    for (const l of body.list_ids) { run('INSERT OR IGNORE INTO list_members(list_id,contact_id) VALUES(?,?)', l, params.id); if (!before.has(l)) enrollInAutomations(l, [Number(params.id)]); }
+    for (const l of lists) { run('INSERT OR IGNORE INTO list_members(list_id,contact_id) VALUES(?,?)', l, params.id); if (!before.has(l)) enrollInAutomations(l, [Number(params.id)]); }
   }
   return { ok: true };
 });
@@ -641,7 +722,7 @@ route('POST', '/api/contacts/import', ({ body }) => importContacts(body));
 route('POST', '/api/contacts/bulk', ({ body }) => {
   let ids = body.ids;
   if (body.all) { const { where, p } = contactWhere(body.filter || {}); ids = all(`SELECT c.id FROM contacts c WHERE ${where}`, ...p).map((r) => r.id); } // "select everyone matching", across all pages
-  ids = need(ids?.length ? ids.map(Number).filter(Boolean) : null, 'Select at least one contact.');
+  ids = need(Array.isArray(ids) && ids.length ? ids.map(Number).filter(Boolean) : null, 'Select at least one contact.');
   const chunks = []; for (let i = 0; i < ids.length; i += 500) chunks.push(ids.slice(i, i + 500));
   const each = (fn) => chunks.forEach((c) => fn(c, c.map(() => '?').join(',')));
   let listId = Number(body.listId) || 0, out = {};
@@ -652,7 +733,7 @@ route('POST', '/api/contacts/bulk', ({ body }) => {
     case 'addList': case 'moveList': {
       if (!listId && body.newListName) { listId = Number(run('INSERT INTO lists(name,created_at) VALUES(?,?)', listName(body.newListName), now()).lastInsertRowid); out.created = true; }
       need(listId && get('SELECT 1 x FROM lists WHERE id=?', listId), 'Choose a list, or type a name for a new one.');
-      tx(() => { for (const i of ids) run('INSERT OR IGNORE INTO list_members(list_id,contact_id) VALUES(?,?)', listId, i); if (body.action === 'moveList' && Number(body.fromList)) each((c, ph) => run(`DELETE FROM list_members WHERE list_id=? AND contact_id IN (${ph})`, Number(body.fromList), ...c)); });
+      tx(() => { for (const i of ids) run('INSERT OR IGNORE INTO list_members(list_id,contact_id) SELECT ?, id FROM contacts WHERE id=?', listId, i); if (body.action === 'moveList' && Number(body.fromList) && Number(body.fromList) !== listId) each((c, ph) => run(`DELETE FROM list_members WHERE list_id=? AND contact_id IN (${ph})`, Number(body.fromList), ...c)); });
       enrollInAutomations(listId, ids); out.listId = listId; break;
     }
     case 'removeList': need(listId, 'Choose a list.'); tx(() => each((c, ph) => run(`DELETE FROM list_members WHERE list_id=? AND contact_id IN (${ph})`, listId, ...c))); break;
@@ -666,7 +747,7 @@ route('GET', '/api/contacts/export', ({ query }) => {
   const { where, p } = contactWhere(query);
   const rows = all(`SELECT c.* FROM contacts c WHERE ${where} ORDER BY c.id`, ...p);
   const keys = [...new Set(rows.flatMap((r) => Object.keys(safeJson(r.fields, {}))))];
-  const lines = [['email', 'first_name', 'last_name', 'status', 'tags', 'country', 'region', 'city', 'signed_up_from', 'agreed_at', 'agreed_from_address', ...keys].join(',')];
+  const lines = [['email', 'first_name', 'last_name', 'status', 'tags', 'country', 'region', 'city', 'signed_up_from', 'agreed_at', 'agreed_from_address', ...keys].map(csvCell).join(',')];
   for (const r of rows) { const f = safeJson(r.fields, {}); lines.push([r.email, r.first_name, r.last_name, r.status, r.tags, r.country, r.region, r.city, r.origin, r.consent_at ? new Date(r.consent_at).toISOString() : '', r.consent_ip || '', ...keys.map((k) => f[k])].map(csvCell).join(',')); }
   return { __raw: lines.join('\r\n'), type: 'text/csv', filename: 'contacts.csv' };
 });
@@ -785,7 +866,7 @@ route('DELETE', '/api/images/:id', ({ params }) => { run('DELETE FROM images WHE
 route('DELETE', '/api/attachments/:id', ({ params }) => { run('DELETE FROM attachments WHERE id=?', params.id); return { ok: true }; });
 route('GET', '/api/attachments/:id/download', ({ params }) => {
   const a = need(get('SELECT * FROM attachments WHERE id=?', params.id), 'Not found');
-  return { __raw: Buffer.from(a.data), type: safeType(a.type), binary: true, filename: a.name.replace(/[^\x20-\x7e]/g, '_').replace(/"/g, '_') };
+  return { __raw: Buffer.from(a.data), type: safeType(a.type), binary: true, filename: a.name.replace(/[^\x20-\x7e]/g, '_').replace(/"/g, '_'), utf8Name: a.name };
 });
 
 // preview + analysis
@@ -803,15 +884,20 @@ route('POST', '/api/preview', ({ body }) => {
 const campFields = ['name', 'account_id', 'subject', 'subject_b', 'preheader', 'mode', 'html', 'text', 'show_header', 'show_footer', 'track_opens', 'track_clicks', 'ab_auto', 'ab_pct', 'ab_hours', 'send_optimized', 'utm_on', 'utm_source', 'utm_medium', 'utm_campaign', 'reply_mode', 'reply_to', 'from_addr', 'headers'];
 // refuse bad extra headers, or a From address the chosen account does not have, before anything is saved
 const checkSender = (c) => { parseHeaders(c.headers); if (c.from_addr) checkFrom(get('SELECT * FROM accounts WHERE id=?', c.account_id), c.from_addr); };
+const CAMP_TEXT = new Set(['name', 'subject', 'subject_b', 'preheader', 'mode', 'html', 'text', 'utm_source', 'utm_medium', 'utm_campaign', 'reply_mode', 'reply_to', 'from_addr', 'headers']);
+const campValue = (f, v) => (CAMP_TEXT.has(f) ? String(v ?? '') : typeof v === 'boolean' ? +v : v);
 const CAMP_DEF = { show_header: null, show_footer: null, reply_mode: '', reply_to: '', track_opens: 1, track_clicks: 1, mode: 'html', account_id: null, ab_auto: 0, ab_pct: 20, ab_hours: 4, send_optimized: 0, utm_on: 0 };
-route('GET', '/api/campaigns', () => all('SELECT id,name,subject,mode,status,scheduled_at,created_at,sent_at,require_approval,archived,pause_reason,public_archive FROM campaigns ORDER BY id DESC').map(({ require_approval, ...c }) => ({
-  ...c, stats: campaignStats(c.id),
-  approval: require_approval ? approvalState(get('SELECT * FROM campaigns WHERE id=?', c.id)) : 'none', approval_new: !!require_approval && hasUnseen(c.id),
-})));
+route('GET', '/api/campaigns', () => {
+  const stats = cached('campaign-stats', 60000, () => campaignStatsFor());
+  return all('SELECT id,name,subject,mode,status,scheduled_at,created_at,sent_at,require_approval,archived,pause_reason,public_archive FROM campaigns ORDER BY id DESC').map(({ require_approval, ...c }) => ({
+    ...c, stats: stats(c.id),
+    approval: require_approval ? approvalState(get('SELECT * FROM campaigns WHERE id=?', c.id)) : 'none', approval_new: !!require_approval && hasUnseen(c.id),
+  }));
+});
 route('POST', '/api/campaigns', ({ body }) => {
   checkReply(body);
   checkSender(body);
-  const vals = campFields.map((f) => (body[f] === undefined ? (f in CAMP_DEF ? CAMP_DEF[f] : '') : typeof body[f] === 'boolean' ? +body[f] : body[f]));
+  const vals = campFields.map((f) => (body[f] === undefined ? (f in CAMP_DEF ? CAMP_DEF[f] : '') : campValue(f, body[f])));
   const r = run(`INSERT INTO campaigns(${campFields.join(',')},audience,created_at) VALUES(${campFields.map(() => '?').join(',')},?,?)`, ...vals, JSON.stringify(body.audience || {}), now());
   return { id: Number(r.lastInsertRowid) };
 });
@@ -824,7 +910,7 @@ route('PUT', '/api/campaigns/:id', ({ params, body }) => {
   if (!['draft', 'scheduled'].includes(cur.status)) need(false, 'Only drafts and scheduled campaigns can be edited. Duplicate it to make changes.');
   checkReply({ reply_mode: body.reply_mode ?? cur.reply_mode, reply_to: body.reply_to ?? cur.reply_to });
   checkSender({ account_id: body.account_id ?? cur.account_id, from_addr: body.from_addr ?? cur.from_addr, headers: body.headers ?? cur.headers });
-  const vals = campFields.map((f) => (body[f] === undefined ? cur[f] : typeof body[f] === 'boolean' ? +body[f] : body[f]));
+  const vals = campFields.map((f) => (body[f] === undefined ? cur[f] : campValue(f, body[f])));
   run(`UPDATE campaigns SET ${campFields.map((f) => f + '=?').join(',')}, audience=? WHERE id=?`, ...vals, JSON.stringify(body.audience ?? safeJson(cur.audience, {})), params.id);
   return { ok: true };
 });
@@ -876,17 +962,26 @@ route('POST', '/api/campaigns/:id/to-template', ({ params, body }) => {
   const v = tplVals({ name: body?.name || c.name || c.subject, mode: c.mode, subject: c.subject, preheader: c.preheader, html: c.html, text: c.text, category: body?.category || 'My campaigns', description: body?.description || `From the campaign “${String(c.name).slice(0, 80)}”`, starred: 0 });
   return { id: Number(run(`INSERT INTO templates(${TPL_COLS.join(',')},created_at,updated_at) VALUES(${TPL_COLS.map(() => '?').join(',')},?,?)`, ...TPL_COLS.map((k) => v[k]), now(), now()).lastInsertRowid), name: v.name };
 });
+/** A time to send at, or null for "now". A time that cannot be read or has passed must never turn into an immediate send. */
+function scheduleTime(v) {
+  if (v === undefined || v === null || v === '' || v === 0) return null;
+  const t = Number(v);
+  need(Number.isFinite(t) && t < now() + 5 * 365 * 86400000, 'Choose a valid date and time.');
+  need(t > now() - 60000, 'That time has already passed. Choose a time in the future.');
+  return t;
+}
 route('POST', '/api/campaigns/:id/send', ({ params, body }) => {
   const c = need(get('SELECT * FROM campaigns WHERE id=?', params.id), 'Not found');
   if (!['draft', 'scheduled'].includes(c.status)) need(false, 'This campaign was already sent or is sending.');
   const n = resolveAudience(c.audience, 'c.id, c.tags').length;
   need(n > 0, 'Your audience has no subscribed contacts. Pick a list with contacts.');
   need(!surveysNotOpen(`${c.html} ${c.text}`).length, 'This email contains a survey that is not open yet. Open the survey first (Surveys), then send.');
-  startCampaign(c.id, body.scheduled_at ? Number(body.scheduled_at) : null);
+  startCampaign(c.id, scheduleTime(body.scheduled_at));
   return { ok: true, recipients: n };
 });
 route('POST', '/api/campaigns/:id/pause', ({ params }) => { run("UPDATE campaigns SET status='paused' WHERE id=? AND status='sending'", params.id); return { ok: true }; });
-route('POST', '/api/campaigns/:id/resume', ({ params }) => { run("UPDATE campaigns SET status='sending', pause_reason=CASE WHEN COALESCE(pause_reason,'')='' THEN '' ELSE 'override' END WHERE id=? AND status='paused'", params.id); return { ok: true }; });
+// resuming a campaign that the bounce/complaint guard stopped overrides the guard; other pauses (sign-in, restore) leave it on
+route('POST', '/api/campaigns/:id/resume', ({ params }) => { run("UPDATE campaigns SET status='sending', pause_reason=CASE WHEN pause_reason LIKE 'Auto-paused%' OR pause_reason='override' THEN 'override' ELSE '' END WHERE id=? AND status='paused'", params.id); return { ok: true }; });
 route('POST', '/api/campaigns/:id/cancel', ({ params }) => {
   run("UPDATE messages SET status='skipped', error='Campaign cancelled' WHERE campaign_id=? AND status IN ('queued','held')", params.id);
   run("UPDATE campaigns SET status=CASE WHEN status='scheduled' THEN 'draft' ELSE 'sent' END, sent_at=? WHERE id=? AND status IN ('sending','paused','scheduled')", now(), params.id);
@@ -940,10 +1035,10 @@ async function sendOne(accId, to, tpl) {
   return { ok: true, sent: recipients.length };
 }
 route('POST', '/api/send-test', async ({ body }) => {
-  try { return await sendOne(body.account_id, body.to, { ...body, test: true }); } catch (e) { if (!e.status) e.message = friendlyError(e); throw e; }
+  try { return await sendOne(body.account_id, body.to, { ...body, test: true }); } catch (e) { if (!e.status) { e.message = friendlyError(e); e.friendly = true; } throw e; }
 });
 route('POST', '/api/send-single', async ({ body }) => {
-  try { return await sendOne(body.account_id, body.to, { ...body, test: false, preheader: '' }); } catch (e) { if (!e.status) e.message = friendlyError(e); throw e; }
+  try { return await sendOne(body.account_id, body.to, { ...body, test: false, preheader: '' }); } catch (e) { if (!e.status) { e.message = friendlyError(e); e.friendly = true; } throw e; }
 });
 
 // automations
@@ -994,8 +1089,9 @@ route('GET', '/api/automations/:id/stats', ({ params }) => automationStats(need(
 route('GET', '/api/dashboard', () => {
   const d30 = now() - 30 * 86400000;
   const sent = get("SELECT COUNT(*) n FROM messages WHERE status='sent' AND sent_at>=?", d30).n;
-  const opened = get("SELECT COUNT(DISTINCT message_id) n FROM events WHERE type='open' AND created_at>=?", d30).n;
-  const clicked = get("SELECT COUNT(DISTINCT message_id) n FROM events WHERE type='click' AND created_at>=?", d30).n;
+  // of the emails counted in `sent` (an open of an older email must not push the rate past 100%)
+  const reached = (type) => get("SELECT COUNT(DISTINCT e.message_id) n FROM events e JOIN messages m ON m.id=e.message_id WHERE e.type=? AND e.created_at>=? AND m.status='sent' AND m.sent_at>=?", type, d30, d30).n;
+  const opened = reached('open'), clicked = reached('click');
   return {
     contacts: get("SELECT COUNT(*) n FROM contacts WHERE status='subscribed'").n,
     unsubscribed: get("SELECT COUNT(*) n FROM contacts WHERE status='unsubscribed'").n,
@@ -1007,28 +1103,34 @@ route('GET', '/api/dashboard', () => {
 
 // everything the Home page needs in one go: numbers with the previous period for comparison, a daily chart, what is sending and coming up, and set-up progress
 route('GET', '/api/home', ({ query }) => {
-  const days = [7, 30, 90].includes(Number(query.days)) ? Number(query.days) : 30, DAYMS = 86400000, t = now();
+  const days = [7, 30, 90].includes(Number(query.days)) ? Number(query.days) : 30;
+  return cached(`home:${days}`, 30000, () => homeData(days));      // any write drops it at once
+});
+function homeData(days) {
+  const DAYMS = 86400000, t = now();
   const startOfDay = (ms) => { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime(); };
   const from = startOfDay(t - (days - 1) * DAYMS), prevFrom = from - days * DAYMS, n = (sql, ...p) => get(sql, ...p).n;
   const win = (a, b) => {
     const sent = n("SELECT COUNT(*) n FROM messages WHERE status='sent' AND sent_at>=? AND sent_at<?", a, b), bounced = n("SELECT COUNT(*) n FROM messages WHERE status='bounced' AND sent_at>=? AND sent_at<?", a, b);
-    const ev = (type) => n("SELECT COUNT(DISTINCT e.message_id) n FROM events e JOIN messages m ON m.id=e.message_id WHERE e.type=? AND m.status IN ('sent','bounced') AND m.sent_at>=? AND m.sent_at<?", type, a, b);
+    const ev = eventCounts(a, b - 1);
     return { sent, open_rate: sent ? ev('open') / sent : 0, click_rate: sent ? ev('click') / sent : 0, bounce_rate: sent + bounced ? bounced / (sent + bounced) : 0, unsubscribes: n("SELECT COUNT(DISTINCT message_id) n FROM events WHERE type='unsub' AND created_at>=? AND created_at<?", a, b), new_subscribers: n("SELECT COUNT(*) n FROM contacts WHERE created_at>=? AND created_at<? AND status IN ('subscribed','pending')", a, b) };
   };
   const cur = win(from, t + 1), prev = win(prevFrom, from);
   const series = Array.from({ length: days }, (_, i) => ({ t: from + i * DAYMS, sent: 0, opens: 0 }));
   const at = (ms) => Math.min(days - 1, Math.max(0, Math.floor((startOfDay(ms) - from) / DAYMS)));
-  for (const r of all("SELECT sent_at FROM messages WHERE status='sent' AND sent_at>=?", from)) series[at(r.sent_at)].sent++;
-  for (const r of all("SELECT e.created_at FROM events e WHERE e.type='open' AND e.created_at>=?", from)) series[at(r.created_at)].opens++;
+  // counted per quarter of an hour first (every time zone's midnight and hour changes fall on one)
+  const Q = 900000, sum = (sql, since) => all(sql, since).map((r) => ({ t: r.q * Q, n: r.n }));
+  for (const r of sum(`SELECT sent_at / ${Q} q, COUNT(*) n FROM messages WHERE status='sent' AND sent_at>=? GROUP BY q`, from)) series[at(r.t)].sent += r.n;
+  for (const r of sum(`SELECT created_at / ${Q} q, COUNT(*) n FROM events WHERE type='open' AND created_at>=? GROUP BY q`, from)) series[at(r.t)].opens += r.n;
   // the day and hour when most opens happen (needs about 20 opens in the last 90 days)
   const hrs = Array(24).fill(0), wk = Array(7).fill(0); let nOpens = 0;
-  for (const r of all("SELECT created_at FROM events WHERE type='open' AND created_at>=?", t - 90 * DAYMS)) { const d = new Date(r.created_at); hrs[d.getHours()]++; wk[d.getDay()]++; nOpens++; }
+  for (const r of sum(`SELECT created_at / ${Q} q, COUNT(*) n FROM events WHERE type='open' AND created_at>=? GROUP BY q`, t - 90 * DAYMS)) { const d = new Date(r.t); hrs[d.getHours()] += r.n; wk[d.getDay()] += r.n; nOpens += r.n; }
   const best_time = nOpens >= 20 ? { weekday: wk.indexOf(Math.max(...wk)), hour: hrs.indexOf(Math.max(...hrs)) } : null;
   const sending = all("SELECT id, name FROM campaigns WHERE status='sending' AND COALESCE(archived,0)=0").map((c) => {
     const total = n("SELECT COUNT(*) n FROM messages WHERE campaign_id=? AND status IN ('sent','queued','held','failed','bounced')", c.id), done = n("SELECT COUNT(*) n FROM messages WHERE campaign_id=? AND status IN ('sent','failed','bounced')", c.id);
     return { id: c.id, name: c.name, sent: done, total, pct: total ? Math.round(done / total * 100) : 0 };
   });
-  const upcoming = all("SELECT id, name, scheduled_at, audience FROM campaigns WHERE status='scheduled' AND scheduled_at BETWEEN ? AND ? AND COALESCE(archived,0)=0 ORDER BY scheduled_at LIMIT 6", t, t + 7 * DAYMS).map((c) => ({ id: c.id, name: c.name, at: c.scheduled_at, recipients: resolveAudience(c.audience).length }));
+  const upcoming = all("SELECT id, name, scheduled_at, audience FROM campaigns WHERE status='scheduled' AND scheduled_at BETWEEN ? AND ? AND COALESCE(archived,0)=0 ORDER BY scheduled_at LIMIT 6", t, t + 7 * DAYMS).map((c) => ({ id: c.id, name: c.name, at: c.scheduled_at, recipients: resolveAudience(c.audience, 'c.id, c.tags').length }));
   const formsN = n('SELECT COUNT(*) n FROM forms'), sched = safeJson(getSetting('report_schedule', '{}'), {});
   const setting = (k) => !!getSetting(k);
   return {
@@ -1038,14 +1140,14 @@ route('GET', '/api/home', ({ query }) => {
     totals: { contacts: n("SELECT COUNT(*) n FROM contacts WHERE status='subscribed'"), campaigns: n('SELECT COUNT(*) n FROM campaigns'), sent_campaigns: n("SELECT COUNT(*) n FROM campaigns WHERE status IN ('sent','sending')"), accounts: n("SELECT COUNT(*) n FROM accounts WHERE type<>'sink'"), any_accounts: n('SELECT COUNT(*) n FROM accounts') },
     setup: { brand: setting('brand_kit'), domain: Object.keys(safeJson(getSetting('deliv_domains', '{}'), {})).length > 0, form: formsN > 0, automation: n('SELECT COUNT(*) n FROM automations') > 0, report: !!sched.enabled || setting('report_token') || setting('portal_token') },
   };
-});
+}
 
 // inbox (IMAP) + test outbox
 // ---------- inbox ----------
 const hasAttachment = (n) => !!n && ((n.disposition && /attachment/i.test(n.disposition)) || (n.childNodes || []).some(hasAttachment));
 const FOLDER_ORDER = ['\\Inbox', '\\Drafts', '\\Sent', '\\Archive', '\\Junk', '\\Trash'];
 const imapAccount = (id) => need(get('SELECT * FROM accounts WHERE id=?', id), 'Choose an account.');
-const imapErr = (e) => { if (!e.status) e.message = friendlyError(e); return e; };
+const imapErr = (e) => { if (!e.status) { e.message = friendlyError(e); e.friendly = true; } return e; };
 route('GET', '/api/inbox/folders', async ({ query }) => {
   const acc = imapAccount(query.account_id);
   if (acc.in_type === 'pop3') return [{ path: 'INBOX', name: 'Inbox', special: '\\Inbox' }];
@@ -1241,6 +1343,7 @@ route('GET', '/api/outbox', () => fs.readdirSync(outboxDir()).filter((f) => f.en
 }));
 route('GET', '/api/outbox/:file', async ({ params }) => {
   const f = path.basename(params.file);
+  if (!f.endsWith('.eml') || !fs.existsSync(path.join(outboxDir(), f))) throw Object.assign(new Error('That test email is no longer there.'), { status: 404 });
   const p = await simpleParser(fs.readFileSync(path.join(outboxDir(), f)));
   return { subject: p.subject, from: p.from?.text, to: p.to?.text, date: p.date, html: p.html || null, text: p.text || '' };
 });
@@ -1321,10 +1424,10 @@ route('DELETE', '/api/suppressions/:id', ({ params }) => { run('DELETE FROM supp
 route('GET', '/api/suppressions/export', () => ({ __raw: ['email,reason,date', ...all('SELECT * FROM suppressions ORDER BY id').map((r) => [r.email, r.reason, new Date(r.created_at).toISOString()].map(csvCell).join(','))].join('\r\n'), type: 'text/csv', filename: 'suppression-list.csv' }));
 
 // ---------- segments ----------
-route('GET', '/api/segments', () => all('SELECT * FROM segments ORDER BY name').map((s) => ({ ...s, rules: safeJson(s.rules, []), count: segmentContacts(s).length })));
+route('GET', '/api/segments', () => all('SELECT * FROM segments ORDER BY name').map((s) => ({ ...s, rules: safeJson(s.rules, []), count: segmentCount(s) })));
 const checkedRules = (r) => { try { validateRules(r || []); } catch (e) { e.status = 400; throw e; } return r || []; };
 route('POST', '/api/segments', ({ body }) => ({ id: Number(run('INSERT INTO segments(name,match,rules,created_at) VALUES(?,?,?,?)', need(body.name?.trim(), 'Give the segment a name.'), body.match === 'any' ? 'any' : 'all', JSON.stringify(checkedRules(body.rules)), now()).lastInsertRowid) }));
-route('PUT', '/api/segments/:id', ({ params, body }) => { run('UPDATE segments SET name=?, match=?, rules=? WHERE id=?', need(body.name?.trim(), 'Give the segment a name.'), body.match === 'any' ? 'any' : 'all', JSON.stringify(checkedRules(body.rules)), params.id); return { ok: true }; });
+route('PUT', '/api/segments/:id', ({ params, body }) => { need(get('SELECT 1 x FROM segments WHERE id=?', params.id), 'That segment no longer exists.'); run('UPDATE segments SET name=?, match=?, rules=? WHERE id=?', need(body.name?.trim(), 'Give the segment a name.'), body.match === 'any' ? 'any' : 'all', JSON.stringify(checkedRules(body.rules)), params.id); return { ok: true }; });
 route('DELETE', '/api/segments/:id', ({ params }) => { mustBeFree([...inUse('excludeSegments', params.id), ...inUse('segments', params.id)], 'segment'); run('DELETE FROM segments WHERE id=?', params.id); return { ok: true }; });
 route('POST', '/api/segments/preview', ({ body }) => {
   try {
@@ -1578,6 +1681,7 @@ route('POST', '/api/campaigns/:id/approval', ({ params, body }) => {
 route('POST', '/api/campaigns/:id/approval/seen', ({ params }) => { markSeen(Number(params.id)); return { ok: true }; });
 
 // What the client sees. The link is a long random secret; nothing here exposes any contact's details.
+const sampleSubject = (s) => (s ? buildEmail({ mode: 'text', subject: s, text: '' }, SAMPLE_CONTACT, { preview: true }).subject : '');
 function approvalPublic(c) {
   const aud = safeJson(c.audience, {}), names = [];
   if (aud.all) names.push('All subscribed contacts');
@@ -1587,7 +1691,8 @@ function approvalPublic(c) {
   const b = reportBrand();
   return {
     client: b.client, agency: b.agency, logo: b.logo, hash: contentHash(c), state: approvalState(c),
-    campaign: { name: c.name, subject: c.subject, subject_b: c.subject_b, preheader: c.preheader, audience: names, recipients: resolveAudience(c.audience).length, scheduled_at: c.scheduled_at || null,
+    // the reviewer reads the subject as a recipient would, with the same sample person the preview below uses
+    campaign: { name: c.name, subject: sampleSubject(c.subject), subject_b: sampleSubject(c.subject_b), preheader: c.preheader, audience: names, recipients: resolveAudience(c.audience).length, scheduled_at: c.scheduled_at || null,
       from: acc ? (acc.from_name ? `${acc.from_name} <${acc.from_email}>` : acc.from_email) : 'Not chosen yet' },
     rounds: approvalRounds(c.id).map((r) => ({ round: r.round, status: r.status, reviewer: r.reviewer, comment: r.comment, requested_at: r.requested_at, decided_at: r.decided_at })),
   };
@@ -1622,7 +1727,7 @@ async function handleApproval(req, res, url) {
     if (tooManyReviews(clientIp(req))) return json(429, { error: 'Too many attempts. Please try again later.' });
     const raw = await readBody(req, 40000);
     if (raw.length > 8000) return json(413, { error: 'Too large' });
-    const b = safeJson(raw, {});
+    const b = jsonBody(raw);
     try {
       decide(c, { decision: b.decision, name: b.name, comment: b.comment, seenHash: b.hash });
       emit('approval', { campaign_id: c.id, campaign: c.name, decision: b.decision === 'approve' ? 'approved' : 'changes_requested', reviewer: String(b.name || '').slice(0, 80), comment: String(b.comment || '').slice(0, 1500) });
@@ -1643,7 +1748,7 @@ route('POST', '/api/report/schedule/send', async ({ body }) => {
   const to = (Array.isArray(body.to) ? body.to : String(body.to || '').split(/[\s,;]+/)).map((x) => String(x).trim().toLowerCase()).filter(Boolean);
   for (const a of to) need(isEmail(a), `“${a}” does not look like an email address.`);
   try { return await sendReportNow({ range: ['7', '30', 'lastmonth'].includes(body.range) ? body.range : 'lastmonth', to, baseUrl: baseUrl(), test: body.test !== false }); }
-  catch (e) { if (!e.status) e.message = friendlyError(e); throw e; }
+  catch (e) { if (!e.status) { e.message = friendlyError(e); e.friendly = true; } throw e; }
 });
 const portalLink = () => { const t = getSetting('portal_token'); return { enabled: !!t, url: t ? `${baseUrl().replace(/\/$/, '')}/p/${t}` : '' }; };
 route('GET', '/api/portal', () => portalLink());
@@ -1738,10 +1843,10 @@ async function handleV1(req, res, url) {
   if (!key) return json(401, { error: 'Missing or invalid API key. Send it as the header  Authorization: Bearer <your key>' });
   try {
     let body = {};
-    if (req.method === 'POST') { const raw = await readBody(req, 400000); if (raw.length > 200000) return json(413, { error: 'That request is too large.' }); body = raw.trim() ? JSON.parse(raw) : {}; }
+    if (req.method === 'POST') { const raw = await readBody(req, 400000); if (raw.length > 200000) return json(413, { error: 'That request is too large.' }); body = raw.trim() ? JSON.parse(raw) : {}; if (!body || typeof body !== 'object') return json(400, { error: 'The request body must be a JSON object.' }); }
     const [code, out] = await v1Route(req.method, url.pathname.slice(7), Object.fromEntries(url.searchParams), body, key);
     return json(code, out);
-  } catch (e) { return json(e instanceof SyntaxError ? 400 : e.status || 500, { error: e instanceof SyntaxError ? 'The request body must be JSON.' : e.message }); }
+  } catch (e) { return json(e instanceof SyntaxError ? 400 : e.status || 500, { error: e instanceof SyntaxError ? 'The request body must be JSON.' : publicError(e) }); }
 }
 
 // ---------- client reports ----------
@@ -1795,11 +1900,12 @@ route('GET', '/api/geo/lookup', ({ query }) => {
 route('GET', '/api/contacts/countries', () => all("SELECT country, COUNT(*) n FROM contacts WHERE country<>'' GROUP BY country ORDER BY n DESC"));
 route('GET', '/api/analytics', ({ query }) => buildAnalytics(query));
 route('GET', '/api/report/settings', () => ({ ...reportBrand(), link: reportLink() }));
-route('PUT', '/api/report/settings', ({ body }) => {
+route('PUT', '/api/report/settings', ({ body, role }) => {
+  // The agency name and logo appear on every client's report, so only the admin changes them.
+  const owner = role !== 'operator';
   const logo = String(body.logo || '').trim();
   need(!logo || /^https:\/\/[^\s"'<>]+$/i.test(logo), 'The logo address must start with https://');
-  setSetting('agency_name', String(body.agency || '').trim().slice(0, 80));
-  setSetting('agency_logo', logo);
+  if (owner) { setSetting('agency_name', String(body.agency || '').trim().slice(0, 80)); setSetting('agency_logo', logo); }
   setSetting('report_note', String(body.note || '').slice(0, 2000));
   if (body.style !== undefined) setSetting('report_style', JSON.stringify(cleanReportStyle(body.style)));
   return { ok: true, style: reportStyle() };
@@ -1894,7 +2000,7 @@ route('GET', '/api/texts/campaigns/:id', ({ params }) => ({ ...texts.campaignOut
 route('POST', '/api/texts/campaigns', ({ body }) => { try { return { id: texts.saveCampaign(null, body) }; } catch (e) { textErr(e); } });
 route('PUT', '/api/texts/campaigns/:id', ({ params, body }) => { try { return { id: texts.saveCampaign(Number(params.id), body) }; } catch (e) { textErr(e); } });
 route('DELETE', '/api/texts/campaigns/:id', ({ params }) => { const c = need(get('SELECT * FROM text_campaigns WHERE id=?', params.id), 'Not found'); need(c.status !== 'sending', 'Cancel the campaign before deleting it.'); run('DELETE FROM text_messages WHERE campaign_id=?', c.id); run('DELETE FROM text_campaigns WHERE id=?', c.id); return { ok: true }; });
-route('POST', '/api/texts/campaigns/:id/send', ({ params, body }) => { try { return texts.startCampaign(Number(params.id), resolveAudience, { scheduleAt: Number(body.schedule_at) || null }); } catch (e) { textErr(e); } });
+route('POST', '/api/texts/campaigns/:id/send', ({ params, body }) => { const scheduleAt = scheduleTime(body.schedule_at); try { return texts.startCampaign(Number(params.id), resolveAudience, { scheduleAt }); } catch (e) { textErr(e); } });
 route('POST', '/api/texts/campaigns/:id/cancel', ({ params }) => {
   const c = need(get('SELECT * FROM text_campaigns WHERE id=?', params.id), 'Not found');
   need(['sending', 'scheduled'].includes(c.status), 'Only a campaign that is sending or scheduled can be cancelled.');
@@ -2116,9 +2222,13 @@ function formVals(body, cur = {}, { strict = true } = {}) {
 }
 route('POST', '/api/forms', ({ body }) => {
   let listId = body.list_id;
-  if (!listId && body.new_list_name?.trim()) listId = Number(run('INSERT INTO lists(name,created_at) VALUES(?,?)', body.new_list_name.trim(), now()).lastInsertRowid);
-  need(listId, 'Choose a list for new subscribers.');
+  // a list of the typed name is used, not doubled; a new one is made only once the rest of the form is accepted
+  const typed = listId ? '' : String(body.new_list_name ?? '').trim().replace(/\s+/g, ' ');
+  if (typed) listId = get('SELECT id FROM lists WHERE LOWER(name)=LOWER(?)', typed)?.id;
+  const newName = typed && !listId ? listName(typed) : '';
+  need(newName || (listId && get('SELECT 1 x FROM lists WHERE id=?', Number(listId))), 'Choose a list for new subscribers.');
   const v = formVals({ double_optin: true, ask_name: true, ...body, list_id: listId });
+  if (newName) v.list_id = Number(run('INSERT INTO lists(name,created_at) VALUES(?,?)', newName, now()).lastInsertRowid);
   const r = run(`INSERT INTO forms(${formFields.join(',')},created_at) VALUES(${formFields.map(() => '?').join(',')},?)`, ...formFields.map((k) => v[k]), now());
   return { id: Number(r.lastInsertRowid) };
 });
@@ -2211,8 +2321,9 @@ ${body}
 }
 
 async function sendConfirmation(f, contact) {
-  const acc = get('SELECT * FROM accounts WHERE id=?', f.account_id);
-  if (!acc) return;
+  // the form's account may have been deleted since: the person was told to check their inbox, so use another one
+  const acc = get('SELECT * FROM accounts WHERE id=?', f.account_id) || get("SELECT * FROM accounts ORDER BY type='sink', id LIMIT 1");
+  if (!acc) throw new Error('There is no sending account, so the confirmation email could not be sent.');
   const token = newToken();
   run('INSERT INTO confirmations(token,contact_id,form_id,created_at) VALUES(?,?,?,?)', token, contact.id, f.id, now());
   const link = `${baseUrl()}/confirm/${token}`;
@@ -2282,7 +2393,7 @@ async function handlePublic(req, res, url) {
     const raw = await readBody(req, 100000);
     if (raw.length > 20000) { send(res, 413, 'Too large', 'text/plain'); return true; }
     const ct = String(req.headers['content-type'] || ''), wantsJson = ct.includes('json') || /application\/json/.test(String(req.headers.accept || ''));
-    const sp = ct.includes('json') ? null : new URLSearchParams(raw), data = sp ? Object.fromEntries(sp) : safeJson(raw, {});
+    const sp = ct.includes('json') ? null : new URLSearchParams(raw), data = sp ? Object.fromEntries(sp) : jsonBody(raw);
     const many = (k) => (sp ? sp.getAll(k) : [].concat(data[k] ?? [])).map(String);
     const jsonOut = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...cors }); res.end(JSON.stringify(obj)); return true; };
     const goTo = /^https?:\/\//i.test(String(f.redirect_url || '')) ? f.redirect_url : '';
@@ -2347,7 +2458,7 @@ async function handlePublic(req, res, url) {
         return done();                                                            // same answer whether or not they existed
       }
     }
-    if (f.double_optin && !get('SELECT 1 x FROM confirmations WHERE contact_id=? AND form_id=? AND created_at>?', c.id, f.id, now() - 60000)) {
+    if (f.double_optin && !get('SELECT 1 x FROM confirmations WHERE contact_id=? AND form_id=? AND created_at>? AND used_at IS NULL', c.id, f.id, now() - 60000)) {
       sendConfirmation(f, c).catch((e) => console.error('[confirm email]', e.message));
     }
     return done();
@@ -2357,12 +2468,13 @@ async function handlePublic(req, res, url) {
     const cf = get('SELECT * FROM confirmations WHERE token=?', m[1]);
     const f = cf && get('SELECT * FROM forms WHERE id=?', cf.form_id);
     if (!cf || !f || now() - cf.created_at > 7 * 86400000) { send(res, 410, formPage('Link expired', '<h2>This confirmation link has expired.</h2><p>Please sign up again.</p>'), 'text/html'); return true; }
-    const c = get('SELECT * FROM contacts WHERE id=?', cf.contact_id);
+    // Mail scanners open links before people do, and people click twice: a used link says "confirmed" again but changes nothing.
+    const c = cf.used_at ? null : get('SELECT * FROM contacts WHERE id=?', cf.contact_id);
     if (c) {
       const sup = get('SELECT reason FROM suppressions WHERE email=?', c.email);
       if (!sup || sup.reason === 'unsubscribe') { unsuppress(c.email); activate(c.id, f.list_id); applyFormTags(f, c.id); recordConfirmation(c.id, { ip: clientIp(req) }); }
     }
-    run('DELETE FROM confirmations WHERE token=?', m[1]);
+    run('UPDATE confirmations SET used_at=? WHERE token=? AND used_at IS NULL', now(), m[1]);
     if (/^https?:\/\//i.test(f.confirmed_url || '')) { res.writeHead(303, { Location: f.confirmed_url }); res.end(); }
     else send(res, 200, formPage('Confirmed', `<h2>${esc(f.confirmed_message || FORM_DEF.confirmed_message)}</h2>`), 'text/html');
     return true;
@@ -2471,7 +2583,7 @@ function handleIcons(req, res, url) {
   return true;
 }
 const pageShell2 = (title, inner) => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>${ICON_LINKS}
-<body style="font-family:system-ui,Arial,sans-serif;background:#f5f6f8;margin:0;display:grid;place-items:center;min-height:100vh;color:#1c2230"><div style="background:#fff;padding:28px;border-radius:12px;width:min(92vw,360px);box-shadow:0 6px 30px rgba(0,0,0,.12)">${inner}<p style="margin:18px 0 0;text-align:center;font-size:12px;color:#9aa3b5">Open source (AGPL-3.0) · <a href="${esc(SOURCE_URL)}" style="color:#6b7385" rel="noreferrer" target="_blank">Source code</a></p></div></body>`;
+<body style="font-family:system-ui,Arial,sans-serif;background:#f5f6f8;margin:0;display:grid;place-items:center;min-height:100vh;color:#1c2230"><div style="background:#fff;padding:28px;border-radius:12px;box-sizing:border-box;width:min(92vw,416px);box-shadow:0 6px 30px rgba(0,0,0,.12)">${inner}<p style="margin:18px 0 0;text-align:center;font-size:12px;color:#9aa3b5">Open source (AGPL-3.0) · <a href="${esc(SOURCE_URL)}" style="color:#6b7385" rel="noreferrer" target="_blank">Source code</a></p></div></body>`;
 const loginPage = (msg = '') => {
   const pw = !!adminHash(), g = googleOn();
   return pageShell2('MailPilot — sign in', `<h2 style="margin:0 0 4px"><img src="/icon.svg" alt="" width="28" height="28" style="vertical-align:-5px;margin-right:8px">MailPilot</h2><p style="margin:0 0 16px;color:#6b7385">${pw && g ? 'Sign in to continue.' : pw ? 'Enter the admin password.' : 'Sign in with your Google account.'}</p>
@@ -2543,7 +2655,7 @@ async function handleAuth(req, res, url) {
   if (p === '/api/login' && req.method === 'POST') {
     if (crossSite()) { send(res, 403, { error: 'Cross-origin request blocked' }); return true; }
     const ip = clientIp(req);
-    const body = safeJson(await readBody(req, 40000), {});
+    const body = jsonBody(await readBody(req, 40000));
     // checked after the body has arrived, with nothing to wait for before the attempt is counted: parallel requests cannot slip past
     if (loginBlocked(ip)) { send(res, 429, { error: 'Too many attempts. Try again in 15 minutes.' }); return true; }
     if (!adminHash()) { if (googleOn()) send(res, 400, { error: 'Password sign-in is not turned on. Use “Continue with Google”.' }); else send(res, 200, { ok: true }); return true; }
@@ -2560,7 +2672,7 @@ async function handleAuth(req, res, url) {
   if (p === '/api/login/2fa' && req.method === 'POST') {
     if (crossSite()) { send(res, 403, { error: 'Cross-origin request blocked' }); return true; }
     const ip = clientIp(req);
-    const body = safeJson(await readBody(req, 40000), {}), t = pending2fa.get(String(body.ticket || ''));
+    const body = jsonBody(await readBody(req, 40000)), t = pending2fa.get(String(body.ticket || ''));
     if (loginBlocked(ip)) { send(res, 429, { error: 'Too many attempts. Try again in 15 minutes.' }); return true; }
     if (!t || t.exp < Date.now()) { send(res, 401, { error: 'That sign-in took too long. Enter your password again.', restart: true }); return true; }
     if (++t.tries > 5) { pending2fa.delete(body.ticket); noteFail(ip); send(res, 401, { error: 'Too many wrong codes. Enter your password again.', restart: true }); return true; }
@@ -2572,6 +2684,7 @@ async function handleAuth(req, res, url) {
     send(res, 200, { ok: true, recovery_left: how === 'recovery' ? tfa.status().recovery_left : undefined }); return true;
   }
   if (p === '/api/logout' && req.method === 'POST') {
+    if (crossSite()) { send(res, 403, { error: 'Cross-origin request blocked' }); return true; }
     const t = cookieOf(req); if (t) sessions.delete(t);
     res.setHeader('Set-Cookie', 'mp_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
     send(res, 200, { ok: true }); return true;
@@ -2607,7 +2720,7 @@ async function handleAuth(req, res, url) {
   }
   if (p === '/api/security/google' && req.method === 'POST') {
     if (crossSite()) { send(res, 403, { error: 'Cross-origin request blocked' }); return true; }
-    const body = safeJson(await readBody(req), {});
+    const body = jsonBody(await readBody(req));
     const bad = (m) => { send(res, 400, { error: m }); return true; };
     if (process.env.MAILPILOT_GOOGLE_CLIENT_ID) return bad('Google sign-in is configured by environment variables on the server. Change it there.');
     if (body.disable) { setSetting('google_client_id', ''); setSetting('google_client_secret', ''); sessions.forEach((s, t) => { if (s.email) sessions.delete(t); }); send(res, 200, { ok: true }); return true; }
@@ -2623,7 +2736,7 @@ async function handleAuth(req, res, url) {
   }
   if (p === '/api/security/google/users' && req.method === 'POST') {
     if (crossSite()) { send(res, 403, { error: 'Cross-origin request blocked' }); return true; }
-    const b = safeJson(await readBody(req), {}); const email = String(b.email || '').toLowerCase();
+    const b = jsonBody(await readBody(req)); const email = String(b.email || '').toLowerCase();
     if (b.action === 'block') { run('UPDATE google_users SET blocked=1 WHERE email=?', email); revokeSessions(email); }
     else if (b.action === 'unblock') run('UPDATE google_users SET blocked=0 WHERE email=?', email);
     else if (b.action === 'delete') { run('DELETE FROM google_users WHERE email=?', email); revokeSessions(email); }
@@ -2631,7 +2744,7 @@ async function handleAuth(req, res, url) {
   }
   if (p.startsWith('/api/security/2fa/') && req.method === 'POST') {
     if (crossSite()) { send(res, 403, { error: 'Cross-origin request blocked' }); return true; }
-    const body = safeJson(await readBody(req), {}), bad = (m) => { send(res, 400, { error: m }); return true; };
+    const body = jsonBody(await readBody(req)), bad = (m) => { send(res, 400, { error: m }); return true; };
     const st = tfa.status();
     if (p === '/api/security/2fa/start') {
       if (!adminHash()) return bad('Set an admin password first. Two-step sign-in adds a code to the password sign-in.');
@@ -2646,6 +2759,7 @@ async function handleAuth(req, res, url) {
     }
     if (p === '/api/security/2fa/disable' || p === '/api/security/2fa/codes') {
       if (!st.on) return bad('Two-step sign-in is not on.');
+      if (loginBlocked(clientIp(req))) { send(res, 429, { error: 'Too many attempts. Try again in 15 minutes.' }); return true; }
       if (!tfa.verify(body.code)) { noteFail(clientIp(req)); return bad('Type a current code from your app (or a recovery code) to confirm it is you.'); }
       if (p.endsWith('/disable')) { tfa.disable(); send(res, 200, { ok: true }); return true; }
       send(res, 200, { ok: true, recovery: tfa.regenerate() }); return true;
@@ -2653,11 +2767,12 @@ async function handleAuth(req, res, url) {
   }
   if (p === '/api/security/password' && req.method === 'POST') {
     if (crossSite()) { send(res, 403, { error: 'Cross-origin request blocked' }); return true; }
-    const body = safeJson(await readBody(req), {});
+    const body = jsonBody(await readBody(req));
     const bad = (m) => { send(res, 400, { error: m }); return true; };
     if (envHash) return bad('The password is set by the MAILPILOT_ADMIN_PASSWORD environment variable on the server. Change it there.');
     const stored = getSetting('admin_password');
-    if (stored && !checkPw(body.current || '', stored)) return bad('Your current password is not correct.');
+    if (stored && loginBlocked(clientIp(req))) { send(res, 429, { error: 'Too many attempts. Try again in 15 minutes.' }); return true; }
+    if (stored && !checkPw(body.current || '', stored)) { noteFail(clientIp(req)); return bad('Your current password is not correct.'); }
     if (!body.password) { // remove
       if (!stored) return bad('No password is set.');
       setSetting('admin_password', ''); tfa.disable(); sessions.clear(); send(res, 200, { ok: true, password_set: false }); return true;
@@ -2669,7 +2784,7 @@ async function handleAuth(req, res, url) {
   }
   if (p === '/api/security/operators' && req.method === 'POST') {
     if (crossSite()) { send(res, 403, { error: 'Cross-origin request blocked' }); return true; }
-    const b = safeJson(await readBody(req), {});
+    const b = jsonBody(await readBody(req));
     const bad = (m) => { send(res, 400, { error: m }); return true; };
     if (b.remove_password) { if (process.env.MAILPILOT_OPERATOR_PASSWORD) return bad('The operator password is set by an environment variable on the server. Change it there.'); setSetting('operator_password', ''); }
     else if (b.password) {
@@ -3065,12 +3180,12 @@ async function handle(req, res, url) {
         const m = url.pathname.match(r.re);
         if (!m) continue;
         const raw = ['POST', 'PUT', 'DELETE'].includes(req.method) ? await readBody(req) : '';
-        const body = raw ? JSON.parse(raw) : {};
+        const body = parseBody(raw);
         const wsNow = requestedWs(req, url), named = hit ? targetName(hit.kind, hit.id) : '';          // the name is read first: a deleted thing is gone afterwards
-        const out = await r.handler({ params: m.groups || {}, query: Object.fromEntries(url.searchParams), body, ws: wsNow, actor: actorOf(req), allowed: accessOf(req) });
+        const out = await r.handler({ params: m.groups || {}, query: Object.fromEntries(url.searchParams), body, ws: wsNow, actor: actorOf(req), allowed: accessOf(req), role: roleOf(req) });
         if (hit) audit(req, hit.action, named ? `“${named}”` : (typeof body.name === 'string' && body.name ? `“${body.name}”` : hit.id ? `#${hit.id}` : ''), wsNow);
         if (out?.__raw !== undefined) {
-          res.writeHead(200, { 'Content-Type': out.binary ? out.type : out.type + '; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Disposition': `attachment; filename="${out.filename}"` });
+          res.writeHead(200, { 'Content-Type': out.binary ? out.type : out.type + '; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Disposition': `attachment; filename="${out.filename}"` + (out.utf8Name ? `; filename*=UTF-8''${encodeURIComponent(out.utf8Name).replace(/['()*]/g, (c) => '%' + c.charCodeAt(0).toString(16))}` : '') });
           return res.end(out.__raw);
         }
         return send(res, 200, out ?? { ok: true });
@@ -3089,7 +3204,8 @@ async function handle(req, res, url) {
     send(res, 200, fs.readFileSync(file), MIME[path.extname(file)] || 'application/octet-stream');
   } catch (e) {
     if (!e.status) console.error(e);
-    send(res, e.status || 500, { error: e.message || 'Server error' });
+    if (!e.status && url.pathname.startsWith('/api/') && BAD_INPUT.test(e.message)) return send(res, 400, { error: 'Something in that request is missing or not in the expected format.' });
+    send(res, e.status || (/UNIQUE constraint/.test(e.message) ? 409 : 500), { error: publicError(e) });
   }
 }
 

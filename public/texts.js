@@ -1,5 +1,7 @@
 // Texts: SMS and WhatsApp campaigns next to email.
 // Only people who said yes to texts on that channel are ever texted, every marketing text carries "Reply STOP", and nothing goes out at night.
+import { icon } from './icons.js';
+
 export function initTexts(h) {
   const { $, $$, esc, toast, guard, api, modal, main, go, views, nav, cache, every } = h;
 
@@ -7,26 +9,25 @@ export function initTexts(h) {
   const ST = { draft: 'Draft', scheduled: 'Scheduled', sending: 'Sending', sent: 'Sent', cancelled: 'Cancelled' };
   const when = (t) => (t ? new Date(t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '');
   const debounce = (fn, ms = 350) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
-  const badge = (s) => `<span class="badge ${s === 'sent' ? 'sent' : ''}">${ST[s] || s}</span>`;
-  const tile = (v, l) => `<div class="card" style="flex:1;min-width:110px;text-align:center"><div style="font-size:26px;font-weight:700">${v}</div><div class="hint">${l}</div></div>`;
+  const badge = (s) => `<span class="badge ${esc(s)}">${ST[s] || esc(s)}</span>`;
+  const tile = (v, l) => `<div class="kpi"><span>${l}</span><b>${v}</b></div>`;
 
   // ------------------------------------------------------------ list
   views.texts = async () => {
     const my = nav(), [list, set] = await Promise.all([api('/texts/campaigns'), api('/texts/settings')]);
     if (my !== nav()) return;
     const ready = set.ready.sms || set.ready.whatsapp;
-    main.innerHTML = `<div class="row between"><div><h1>Texts</h1><p class="sub">Send SMS and WhatsApp messages to people who agreed to receive them. Email consent does not count: each person must say yes to texts, and <b>Reply STOP</b> is added for you.</p></div>
-      <div class="row"><button id="tx-setup">⚙ Setup</button><button id="tx-test">Send a test</button><button class="primary" id="tx-new">＋ New text campaign</button></div></div>
-      ${set.provider === 'test' ? `<div class="card" style="border-left:4px solid #d97706"><b>Test mode.</b> Nothing is really sent yet: messages are only recorded so you can try everything. Open <b>Setup</b> and add your Twilio, Termii or Kudi SMS details to send for real.</div>` : ''}
-      ${list.length ? `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px;margin-top:12px">${list.map((c) => `<div class="card" data-open="${c.id}" style="cursor:pointer"><div class="row between"><b>${esc(c.name)}</b>${badge(c.status)}</div>
-        <div class="hint">${CH[c.channel]} · ${c.sent_at ? 'sent ' + when(c.sent_at) : c.scheduled_at ? 'goes out ' + when(c.scheduled_at) : 'created ' + when(c.created_at)}</div>
-        <p style="margin:8px 0;white-space:pre-wrap">${esc((c.body || (c.content_sid ? '(WhatsApp template)' : '')).slice(0, 140))}</p>
-        <div class="hint">${c.total ? `${c.total} people · ${c.counts.delivered || 0} delivered · ${c.counts.sent || 0} sent · ${c.counts.failed || 0} failed` : 'Not sent yet'}</div></div>`).join('')}</div>`
-        : `<div class="card empty" style="padding:36px;text-align:center;margin-top:12px"><div style="font-size:42px">💬</div><h2 style="margin-top:6px">Reach people where they read first</h2><p class="hint">A short text is read within minutes. Add a phone number to a contact, tick that they agreed to texts, then write your message.${ready ? '' : ' Start in test mode: nothing is sent until you add a provider.'}</p><button class="primary" id="tx-new2">＋ New text campaign</button></div>`}`;
+    const whenLine = (c) => (c.sent_at ? 'Sent ' + when(c.sent_at) : c.scheduled_at ? 'Goes out ' + when(c.scheduled_at) : 'Created ' + when(c.created_at));
+    main.innerHTML = `<div class="page-head"><div><h1>Texts</h1><p class="sub">Send SMS and WhatsApp messages to people who agreed to receive them. Email consent does not count: each person must say yes to texts, and <b>Reply STOP</b> is added for you.</p></div>
+      <div class="row"><button type="button" class="adm" id="tx-setup">${icon('settings', 14)} Setup</button><button type="button" id="tx-test">${icon('send', 14)} Send a test</button><button type="button" class="primary" id="tx-new">${icon('plus')} New text campaign</button></div></div>
+      ${set.provider === 'test' ? `<div class="tx-note" role="status">${icon('alert')} <div><b>Test mode.</b> Nothing is really sent yet: messages are only recorded so you can try everything. Open <b>Setup</b> and add your Twilio, Termii or Kudi SMS details to send for real.</div></div>` : ''}
+      ${list.length ? `<div class="table-wrap tx-list"><table><thead><tr><th>Campaign</th><th>Status</th><th>Channel</th><th class="num">People</th><th class="num">Delivered</th><th class="num">Failed</th><th>When</th></tr></thead><tbody>${list.map((c) => `<tr class="tx-row" data-open="${c.id}"><td class="tx-main"><a href="#/text/${c.id}">${esc(c.name)}</a><div class="hint">${esc((c.body || (c.content_sid ? '(WhatsApp template)' : '')).slice(0, 90))}</div></td><td>${badge(c.status)}</td><td>${CH[c.channel]}</td>
+        <td class="num">${c.total || '–'}</td><td class="num">${c.total ? c.counts.delivered || 0 : '–'}</td><td class="num">${c.total ? c.counts.failed || 0 : '–'}</td><td class="hint">${whenLine(c)}</td></tr>`).join('')}</tbody></table></div>`
+        : `<div class="card empty">${icon('texts', 32)}<h2>Reach people where they read first</h2><p>A short text is read within minutes. Add a phone number to a contact, tick that they agreed to texts, then write your message.${ready ? '' : ' Start in test mode: nothing is sent until you add a provider.'}</p><button type="button" class="primary" id="tx-new2">${icon('plus')} New text campaign</button></div>`}`;
     const mk = guard(async () => { const r = await api('/texts/campaigns', 'POST', { name: 'New text campaign', channel: 'sms', body: '' }); go('#/text/' + r.id); });
     $('#tx-new')?.addEventListener('click', mk); $('#tx-new2')?.addEventListener('click', mk);
     $('#tx-setup').onclick = setupModal; $('#tx-test').onclick = testModal;
-    main.onclick = (e) => { const c = e.target.closest('[data-open]'); if (c) go('#/text/' + c.dataset.open); };
+    $$('.tx-row').forEach((r) => r.addEventListener('click', (e) => { if (!e.target.closest('a')) go('#/text/' + r.dataset.open); }));
   };
 
   // ------------------------------------------------------------ one campaign
@@ -37,22 +38,22 @@ export function initTexts(h) {
     const editable = ['draft', 'scheduled'].includes(c.status);
     const aud = c.audience || {}; aud.lists ||= []; aud.segments ||= [];
     const render = () => {
-      main.innerHTML = `<div class="row between"><div><a href="#/texts" class="hint">← All texts</a><h1 style="margin-top:2px">${esc(c.name)} ${badge(c.status)}</h1></div></div>
-      ${c.total ? `<div class="row" style="gap:10px;margin-bottom:10px">${tile(c.total, 'people')}${tile(c.counts.delivered || 0, 'delivered')}${tile(c.counts.sent || 0, 'sent')}${tile(c.counts.queued || 0, 'waiting')}${tile(c.counts.failed || 0, 'failed')}${tile(c.parts, 'messages billed')}</div>` : ''}
-      <div class="card"><div class="two"><div class="field"><label>Name <span class="hint">(only you see it)</span></label><input id="t-name" value="${esc(c.name)}" ${editable ? '' : 'disabled'}></div>
+      main.innerHTML = `<div class="page-head"><div><h1>${esc(c.name)}</h1><p class="sub">${badge(c.status)} ${CH[c.channel]}</p></div>
+        <div class="row">${editable ? `<button type="button" id="t-save">Save</button><button type="button" id="t-later">${icon('clock', 14)} Schedule…</button><button type="button" class="primary" id="t-send">${icon('send', 14)} Send now</button>` : ''}${['sending', 'scheduled'].includes(c.status) ? '<button type="button" class="danger" id="t-cancel">Cancel sending</button>' : ''}${c.status !== 'sending' ? `<button type="button" class="ghost icon danger" id="t-del" aria-label="Delete" title="Delete">${icon('trash')}</button>` : ''}</div></div>
+      ${c.total ? `<div class="kpis">${tile(c.total, 'people')}${tile(c.counts.delivered || 0, 'delivered')}${tile(c.counts.sent || 0, 'sent')}${tile(c.counts.queued || 0, 'waiting')}${tile(c.counts.failed || 0, 'failed')}${tile(c.parts, 'messages billed')}</div>` : ''}
+      <div class="cw-cols"><div class="cw-main"><section class="cw-panel"><div class="two"><div class="field"><label>Name <span class="hint">(only you see it)</span></label><input id="t-name" value="${esc(c.name)}" ${editable ? '' : 'disabled'}></div>
         <div class="field"><label>Channel</label><select id="t-ch" ${editable ? '' : 'disabled'}>${Object.entries(CH).map(([k, v]) => `<option value="${k}" ${c.channel === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div></div>
         <div class="field"><label>Message <span class="hint">(use {{first_name}} and other merge fields)</span></label><textarea id="t-body" rows="5" maxlength="1600" ${editable ? '' : 'disabled'} placeholder="Hi {{first_name}}, our sale starts Friday. Show this text in store for 10% off.">${esc(c.body)}</textarea>
           <div class="hint" id="t-count"></div></div>
         <div id="t-wa" style="display:${c.channel === 'whatsapp' ? 'block' : 'none'}"><div class="hint" style="margin-bottom:6px">WhatsApp only lets a business start a conversation with an <b>approved template</b>. Paste the Content SID of the template you made in Twilio (it starts with HX). Leave it empty to send the message above as plain text, which works only for people who wrote to you in the last 24 hours.</div>
           <div class="two"><div class="field"><label>Template Content SID</label><input id="t-sid" value="${esc(c.content_sid)}" placeholder="HXxxxxxxxx" ${editable ? '' : 'disabled'}></div>
-          <div class="field"><label>Template values <span class="hint">(JSON, merge fields allowed)</span></label><input id="t-vars" value="${esc(c.content_vars)}" placeholder='{"1":"{{first_name}}"}' ${editable ? '' : 'disabled'}></div></div></div></div>
-      <div class="card"><h3 style="margin-top:0">Who gets it</h3>
-        ${cache.lists.length ? `<div class="chips" id="t-lists">${cache.lists.map((l) => `<span class="chip ${aud.lists.includes(l.id) ? 'on' : ''}" data-id="${l.id}">${esc(l.name)}</span>`).join('')}</div>` : '<p class="hint">Make a list on the Contacts page first.</p>'}
-        ${cache.segments.length ? `<div class="hint" style="margin-top:10px">Or segments:</div><div class="chips" id="t-segs">${cache.segments.map((s) => `<span class="chip ${aud.segments.includes(s.id) ? 'on' : ''}" data-id="${s.id}">${esc(s.name)}</span>`).join('')}</div>` : ''}
-        <label style="margin-top:12px;display:block"><input type="checkbox" id="t-all" ${aud.all ? 'checked' : ''} ${editable ? '' : 'disabled'}> Everyone</label>
-        <div class="card" id="t-aud" style="margin-top:10px"><span class="hint">Counting…</span></div></div>
-      <div class="row" style="margin-top:12px">${editable ? `<button id="t-save">Save</button><button class="primary" id="t-send">Send now</button><button id="t-later">Schedule…</button>` : ''}${['sending', 'scheduled'].includes(c.status) ? '<button class="danger" id="t-cancel">Cancel sending</button>' : ''}<span class="grow"></span>${c.status !== 'sending' ? '<button class="danger" id="t-del">Delete</button>' : ''}</div>
-      ${c.recent?.length ? `<div class="card" style="margin-top:12px"><h3 style="margin-top:0">Latest messages</h3><table><tr><th>Number</th><th>Status</th><th>Detail</th></tr>${c.recent.map((m) => `<tr><td>${esc(m.phone)}</td><td>${esc(m.status)}</td><td class="hint">${esc(m.error || '')}</td></tr>`).join('')}</table></div>` : ''}`;
+          <div class="field"><label>Template values <span class="hint">(JSON, merge fields allowed)</span></label><input id="t-vars" value="${esc(c.content_vars)}" placeholder='{"1":"{{first_name}}"}' ${editable ? '' : 'disabled'}></div></div></div></section>
+      <section class="cw-panel"><h2>Who gets it</h2>
+        ${cache.lists.length ? `<div class="chips" id="t-lists">${cache.lists.map((l) => `<button type="button" class="chip ${aud.lists.includes(l.id) ? 'on' : ''}" aria-pressed="${aud.lists.includes(l.id)}" data-id="${l.id}" ${editable ? '' : 'disabled'}>${esc(l.name)}</button>`).join('')}</div>` : '<p class="hint">Make a list on the Contacts page first.</p>'}
+        ${cache.segments.length ? `<div class="hint" style="margin-top:10px">Or segments:</div><div class="chips" id="t-segs">${cache.segments.map((s) => `<button type="button" class="chip ${aud.segments.includes(s.id) ? 'on' : ''}" aria-pressed="${aud.segments.includes(s.id)}" data-id="${s.id}" ${editable ? '' : 'disabled'}>${esc(s.name)}</button>`).join('')}</div>` : ''}
+        <label class="cw-all tx-all"><input type="checkbox" id="t-all" ${aud.all ? 'checked' : ''} ${editable ? '' : 'disabled'}> Everyone</label></section></div>
+      <aside class="cw-side"><div class="cw-panel"><span class="cw-label">Audience</span><div id="t-aud" aria-live="polite"><span class="hint">Counting…</span></div></div></aside></div>
+      ${c.recent?.length ? `<h2 class="cr-h">Latest messages</h2><div class="table-wrap"><table><thead><tr><th>Number</th><th>Status</th><th>Detail</th></tr></thead><tbody>${c.recent.map((m) => `<tr><td>${esc(m.phone)}</td><td><span class="badge ${esc(m.status)}">${esc(m.status)}</span></td><td class="hint">${esc(m.error || '')}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
       wire();
     };
     const collect = () => ({ name: $('#t-name').value, channel: $('#t-ch').value, body: $('#t-body').value, content_sid: $('#t-sid').value, content_vars: $('#t-vars').value, audience: aud });
@@ -68,7 +69,7 @@ export function initTexts(h) {
       refreshCount(); refreshAud();
       $('#t-body')?.addEventListener('input', refreshCount);
       $('#t-ch')?.addEventListener('change', () => { $('#t-wa').style.display = $('#t-ch').value === 'whatsapp' ? 'block' : 'none'; refreshCount(); refreshAud(); });
-      const toggle = (key) => (e) => { if (!editable) return; const i = +e.target.dataset.id; if (!i) return; const s = new Set(aud[key]); s.has(i) ? s.delete(i) : s.add(i); aud[key] = [...s]; e.target.classList.toggle('on'); refreshAud(); };
+      const toggle = (key) => (e) => { if (!editable) return; const b = e.target.closest('[data-id]'), i = +b?.dataset.id; if (!i) return; const s = new Set(aud[key]); s.has(i) ? s.delete(i) : s.add(i); aud[key] = [...s]; b.classList.toggle('on', s.has(i)); b.setAttribute('aria-pressed', s.has(i)); refreshAud(); };
       $('#t-lists')?.addEventListener('click', toggle('lists')); $('#t-segs')?.addEventListener('click', toggle('segments'));
       $('#t-all')?.addEventListener('change', (e) => { aud.all = e.target.checked; refreshAud(); });
       const save = async () => { await api('/texts/campaigns/' + id, 'PUT', collect()); };
@@ -94,6 +95,7 @@ export function initTexts(h) {
 
   // ------------------------------------------------------------ setup and test
   async function setupModal() {
+    if (window.__mpRole === 'operator') return toast('This is for the MailPilot owner. Ask them to do it.');
     const s = await api('/texts/settings');
     const m = modal(`<h2>Text message setup</h2>
       <div class="field"><label>Provider</label><select id="s-prov"><option value="test" ${s.provider === 'test' ? 'selected' : ''}>Test mode (nothing is sent)</option><option value="twilio" ${s.provider === 'twilio' ? 'selected' : ''}>Twilio (SMS and WhatsApp)</option><option value="termii" ${s.provider === 'termii' ? 'selected' : ''}>Termii (SMS, Nigeria and Africa)</option><option value="kudisms" ${s.provider === 'kudisms' ? 'selected' : ''}>Kudi SMS (SMS, Nigeria)</option></select></div>

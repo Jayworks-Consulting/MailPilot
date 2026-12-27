@@ -1,3 +1,4 @@
+import { icon } from './icons.js';
 // MailPilot guided tour: a spotlight that glides between parts of the screen, an animated cursor that
 // "clicks" for you, and a short tip for each step. Starts on a first visit; replay with "Take the tour".
 const $ = (s, r = document) => r.querySelector(s);
@@ -9,11 +10,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Each step: where to be (route), what to point at (target), what to say, and whether to "click" it.
 const STEPS = [
-  { route: '#/', title: 'Welcome to MailPilot 👋', text: 'Free bulk email that runs on your computer. This 2-minute tour shows you how to send your first campaign. Use the <b>→ ←</b> keys or the buttons below.' },
+  { route: '#/', title: 'Welcome to MailPilot', text: 'Free bulk email that runs on your computer. This 2-minute tour shows you how to send your first campaign. Use the <b>→ ←</b> keys or the buttons below.' },
   { route: '#/', target: '#ws-switch', title: 'Working for a client', text: 'Each client you manage has their own space: contacts, sending accounts, campaigns and reports are kept completely separate. The colour and name here always show <b>who you are working for</b>. Use it to switch clients or add a new one.' },
   { route: '#/', target: '#nav a[data-id="settings"]', demo: true, title: '1 · Start in Settings', text: 'Before you can send anything, MailPilot needs an email account to send <i>from</i>. That lives in <b>Settings</b>.' },
-  { route: '#/settings', target: '#s-add', demo: true, title: 'Connect a sending account', text: 'Click <b>＋ Add account</b>, type your email and press <b>Find my settings automatically</b>. Gmail, Outlook, Yahoo and others fill in by themselves. Use an <b>app password</b> (the 👁 button shows what you type). Not ready yet? Add a free <b>Test mode</b> to practise without sending anything real.' },
-  { route: '#/contacts', target: '#c-imp', title: '2 · Add your contacts', text: '<b>⬆ Import</b> a CSV file or paste a list of emails. People who unsubscribe or bounce are blocked automatically, so you never email them again.' },
+  { route: '#/settings', target: '#s-add', demo: true, title: 'Connect a sending account', text: 'Click <b>Add account</b>, type your email and press <b>Find my settings automatically</b>. Gmail, Outlook, Yahoo and others fill in by themselves. Use an <b>app password</b> (the <b>Show</b> button lets you see what you type). Not ready yet? Add a free <b>Test mode</b> to practise without sending anything real.' },
+  { route: '#/contacts', target: '#c-imp', title: '2 · Add your contacts', text: '<b>Import</b> a CSV file or paste a list of emails. People who unsubscribe or bounce are blocked automatically, so you never email them again.' },
   { route: '#/contacts', target: '#c-newseg', title: 'Segments', text: 'Group contacts by what they <i>do</i>, for example “opened your last email” or “never clicked”. You can send to a segment just like a list.' },
   { route: '#/campaigns', target: '#c-new', demo: true, title: '3 · Create a campaign', text: 'A campaign is one email sent to many recipients. Click <b>＋ New campaign</b> to begin.' },
   { route: '#/campaign/new', target: '.steps', title: 'Three easy steps', text: '<b>Who &amp; from</b> → <b>Write &amp; preview</b> → <b>Review &amp; send</b>. You can save a draft at any time and come back later.' },
@@ -24,7 +25,7 @@ const STEPS = [
   { route: '#/calendar', target: '#nav a[data-id="calendar"]', title: 'See everything that is going out', text: 'The <b>Calendar</b> shows what was sent, what is scheduled and which drafts are waiting, with approval status. Tick <b>All clients</b> to see everyone at once.' },
   { route: '#/automations', target: '#nav a[data-id="automations"]', title: 'Let it run by itself', text: '<b>Automations</b> start when someone joins a list, gets a tag, clicks a link or has a birthday, then send emails, wait, check what they did, tag them and more. Great for welcome series and follow-ups.' },
   { route: '#/deliverability', target: '#nav a[data-id="deliverability"]', title: 'Land in the inbox, not spam', text: '<b>Deliverability</b> checks your domain (SPF, DKIM, DMARC), cleans bad addresses, checks blocklists and warms up new accounts gradually.' },
-  { route: '#/', title: "You're ready to send 🚀", text: 'Follow the <b>Get started</b> checklist on the Home page. You can replay this tour any time with <b>▶ Take the tour</b> in the left menu.' },
+  { route: '#/', title: "You're ready to send", text: 'Follow the <b>Get started</b> checklist on the Home page. You can replay this tour any time with <b>Take the tour</b> in the left menu.' },
 ];
 
 let st = null; // running tour state
@@ -146,7 +147,7 @@ function addButton() {
   const foot = $('.side-foot');
   if (!foot || $('#tour-btn')) return;
   const b = document.createElement('button');
-  b.id = 'tour-btn'; b.className = 'small ghost'; b.type = 'button'; b.textContent = '▶ Take the tour'; b.style.cssText = 'margin:0 0 8px 6px;text-align:left';
+  b.id = 'tour-btn'; b.className = 'small ghost'; b.type = 'button'; b.title = 'Take the tour'; b.innerHTML = icon('help') + 'Take the tour';
   b.onclick = startTour;
   foot.before(b);
 }

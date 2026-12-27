@@ -4,6 +4,7 @@
 //   - type @ to drop in a name or detail as a personalisation tag
 //   - send it as true plain text, or with light formatting (bold, links, lists) and still no template
 // What you write is kept as the "source". The plain-text and the light-formatting versions are made from it.
+import { icon } from './icons.js';
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 // ---------------------------------------------------------------- keeping the source with the email
@@ -90,11 +91,11 @@ export function createWriter(host, o = {}) {
   host.innerHTML = `<div class="wr">
     <div class="wr-top">
       <div class="seg" id="wr-del" role="group" aria-label="How it is sent"><button data-r="0" title="Sent as simple text. Bold and links become plain words.">Plain text only</button><button data-r="1" title="Looks like a note typed in an email app: bold, links and lists work.">With light formatting</button></div>
-      <button class="small" id="wr-at" title="Insert a name or detail. You can also type @ while writing.">＠ Personalise</button>
+      <button class="small" id="wr-at" title="Insert a name or detail. You can also type @ while writing.">${icon('user', 14)} Personalise</button>
       <button class="small" id="wr-sig" title="Add your signature"></button>
-      <button class="small ghost" id="wr-help" aria-expanded="false">? Shortcuts</button>
+      <button class="small ghost" id="wr-help" aria-expanded="false">${icon('help', 14)} Shortcuts</button>
       <span class="grow"></span>
-      <button class="small" id="wr-zen" title="Hide everything except the page (Esc to leave)">⛶ Focus mode</button></div>
+      <button class="small" id="wr-zen" title="Hide everything except the page (Esc to leave)">${icon('eye', 14)} Focus mode</button></div>
     <p class="hint wr-mode" id="wr-mode"></p>
     <div class="wr-help" id="wr-helpbox" hidden><div><code>**bold**</code> <b>bold</b></div><div><code>_italic_</code> <i>italic</i></div><div><code># Heading</code> a title</div><div><code>- item</code> a list</div><div><code>1. item</code> a numbered list</div><div><code>&gt; quote</code> a quote</div><div><code>[words](https://…)</code> a link</div><div><code>---</code> a line</div><div><code>@</code> a name or detail</div><div><kbd>Ctrl</kbd>+<kbd>B</kbd> bold · <kbd>Ctrl</kbd>+<kbd>I</kbd> italic · <kbd>Ctrl</kbd>+<kbd>K</kbd> link</div></div>
     <div class="wr-paper"><textarea id="wr-ta" spellcheck="true" aria-label="Write your email" placeholder="Start writing…&#10;&#10;Type @ to add their name. Press Ctrl+B for bold, or write **like this**."></textarea><div class="wr-menu" id="wr-menu" role="listbox" hidden></div></div>
@@ -190,7 +191,7 @@ export function createWriter(host, o = {}) {
   // ----- signature
   const SIG = 'mp.signature';
   const getSig = () => { try { return localStorage.getItem(SIG) || ''; } catch { return ''; } };
-  const paintSig = () => { $('#wr-sig').textContent = getSig() ? '＋ Signature' : '＋ Add a signature'; };
+  const paintSig = () => { $('#wr-sig').innerHTML = icon('plus', 14) + (getSig() ? ' Signature' : ' Add a signature'); };
   $('#wr-sig').onclick = async (e) => {
     let sig = getSig();
     if (!sig || e.shiftKey) {
@@ -203,7 +204,7 @@ export function createWriter(host, o = {}) {
 
   // ----- shortcuts help and focus mode
   $('#wr-help').onclick = (e) => { const b = $('#wr-helpbox'); b.hidden = !b.hidden; e.currentTarget.setAttribute('aria-expanded', String(!b.hidden)); };
-  const setZen = (on) => { zen = on; $('#wr-zen').textContent = on ? '✕ Leave focus mode' : '⛶ Focus mode'; onFocusMode(on); if (on) { ta.style.height = ''; ta.focus(); } else grow(); };
+  const setZen = (on) => { zen = on; $('#wr-zen').innerHTML = icon(on ? 'x' : 'eye', 14) + (on ? ' Leave focus mode' : ' Focus mode'); onFocusMode(on); if (on) { ta.style.height = ''; ta.focus(); } else grow(); };
   $('#wr-zen').onclick = () => setZen(!zen);
   host.addEventListener('keydown', (e) => { if (e.key === 'Escape' && zen && !menuOpen) { e.preventDefault(); setZen(false); } });
 

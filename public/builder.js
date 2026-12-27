@@ -4,6 +4,7 @@
 //   - writes email-safe HTML (tables, inline styles, stacks on phones, Outlook-friendly)
 // The design is stored in a leading HTML comment (<!--mpb2:...-->), so the email can be reopened in the builder.
 // Emails made with the first, simpler builder (<!--mpb:...-->) open here too.
+import { icon } from './icons.js';
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => Math.random().toString(36).slice(2, 9);
 const clamp = (v, a, b, d) => { v = Number(v); return Number.isFinite(v) ? Math.min(b, Math.max(a, v)) : d; };
@@ -17,8 +18,8 @@ const LAYOUTS = { '1': [100], '2': [50, 50], '3': [33.33, 33.33, 33.34], '4': [2
 
 // ---------------------------------------------------------------- what can be added
 const LABELS = {
-  heading: ['🔠', 'Heading'], text: ['📝', 'Text'], image: ['🖼', 'Image'], button: ['🔘', 'Button'], divider: ['➖', 'Divider'], spacer: ['↕', 'Space'],
-  social: ['🌐', 'Social links'], video: ['▶️', 'Video'], menu: ['☰', 'Menu'], html: ['</>', 'Custom HTML'], footer: ['🦶', 'Footer'],
+  heading: ['edit', 'Heading'], text: ['list', 'Text'], image: ['image', 'Image'], button: ['external', 'Button'], divider: ['more', 'Divider'], spacer: ['grip', 'Space'],
+  social: ['link', 'Social links'], video: ['play', 'Video'], menu: ['menu', 'Menu'], html: ['code', 'Custom HTML'], footer: ['reports', 'Footer'],
 };
 const DEF = {
   heading: { text: 'Your heading', level: 2, size: 28, align: 'left', color: '', weight: 'bold' },
@@ -42,13 +43,13 @@ const rowOf = (...cols) => { const r = newRow(String(cols.length)); r.cols = col
 
 // ready-made sections
 const SECTIONS = [
-  ['Header with logo', '🏷', () => [newRow('1', [newBlock('image', { width: 30, align: 'left', alt: 'Logo' })], { py: 16 })]],
-  ['Big headline + button', '🚀', () => [newRow('1', [newBlock('heading', { text: 'Big news from us', size: 34, align: 'center' }), newBlock('text', { html: '<p>One or two sentences that make people want to read on.</p>', align: 'center' }), newBlock('button', { label: 'Read more' })], { py: 28 })]],
-  ['Image + text side by side', '🖼', () => [rowOf([newBlock('image', { alt: 'Picture' })], [newBlock('heading', { text: 'A short title', size: 22 }), newBlock('text', { html: '<p>Tell people about it in a few friendly words.</p>' }), newBlock('button', { label: 'Learn more', align: 'left' })])]],
-  ['Three features', '✨', () => [rowOf(...[1, 2, 3].map((i) => [newBlock('heading', { text: 'Feature ' + i, size: 18, align: 'center' }), newBlock('text', { html: '<p>A line or two about this.</p>', align: 'center', size: 14 })]))]],
-  ['Call to action banner', '📣', () => [newRow('1', [newBlock('heading', { text: 'Ready to get started?', size: 26, align: 'center', color: '#ffffff' }), newBlock('button', { label: 'Get started', bg: '#ffffff', color: '#111827' })], { bg: '#2563eb', py: 28 })]],
-  ['Testimonial', '💬', () => [newRow('1', [newBlock('text', { html: '<p><em>“A short quote from a happy customer goes here.”</em></p>', align: 'center', size: 18 }), newBlock('text', { html: '<p><strong>Customer name</strong>, Company</p>', align: 'center', size: 14, color: '#6b7280' })], { bg: '#f9fafb', py: 24 })]],
-  ['Footer', '🦶', () => [newRow('1', [newBlock('social'), newBlock('footer')], { py: 16, bg: '#f9fafb' })]],
+  ['Header with logo', 'image', () => [newRow('1', [newBlock('image', { width: 30, align: 'left', alt: 'Logo' })], { py: 16 })]],
+  ['Big headline + button', 'campaigns', () => [newRow('1', [newBlock('heading', { text: 'Big news from us', size: 34, align: 'center' }), newBlock('text', { html: '<p>One or two sentences that make people want to read on.</p>', align: 'center' }), newBlock('button', { label: 'Read more' })], { py: 28 })]],
+  ['Image + text side by side', 'templates', () => [rowOf([newBlock('image', { alt: 'Picture' })], [newBlock('heading', { text: 'A short title', size: 22 }), newBlock('text', { html: '<p>Tell people about it in a few friendly words.</p>' }), newBlock('button', { label: 'Learn more', align: 'left' })])]],
+  ['Three features', 'grip', () => [rowOf(...[1, 2, 3].map((i) => [newBlock('heading', { text: 'Feature ' + i, size: 18, align: 'center' }), newBlock('text', { html: '<p>A line or two about this.</p>', align: 'center', size: 14 })]))]],
+  ['Call to action banner', 'external', () => [newRow('1', [newBlock('heading', { text: 'Ready to get started?', size: 26, align: 'center', color: '#ffffff' }), newBlock('button', { label: 'Get started', bg: '#ffffff', color: '#111827' })], { bg: '#2563eb', py: 28 })]],
+  ['Testimonial', 'texts', () => [newRow('1', [newBlock('text', { html: '<p><em>“A short quote from a happy customer goes here.”</em></p>', align: 'center', size: 18 }), newBlock('text', { html: '<p><strong>Customer name</strong>, Company</p>', align: 'center', size: 14, color: '#6b7280' })], { bg: '#f9fafb', py: 24 })]],
+  ['Footer', 'reports', () => [newRow('1', [newBlock('social'), newBlock('footer')], { py: 16, bg: '#f9fafb' })]],
 ];
 
 export const newDoc = () => ({
@@ -127,7 +128,7 @@ function blockHtml(b, c) {
     case 'text': return `<div style="font-size:${b.size ? clamp(b.size, 10, 40, s.size) : s.size}px;line-height:${clamp(b.lh, 1, 2.4, 1.6)};color:${color(b.color, s.color)};text-align:${b.align};"${ed('html')}>${emailText(b.html, s)}</div>`;
     case 'image': {
       const sr = src(b);
-      if (!sr) return edit ? `<div class="mpb-imgph" data-ph="image">🖼<br><b>Add a picture</b><br><small>Click here, then upload one or paste its address</small></div>` : '';
+      if (!sr) return edit ? `<div class="mpb-imgph" data-ph="image">${icon('image', 24)}<br><b>Add a picture</b><br><small>Click here, then upload one or paste its address</small></div>` : '';
       const px = Math.max(40, Math.round((colW || 552) * clamp(b.width, 10, 100, 100) / 100));
       const img = `<img src="${esc(sr)}" alt="${esc(b.alt)}" width="${px}" style="display:block;width:${clamp(b.width, 10, 100, 100)}%;max-width:100%;height:auto;border:0;border-radius:${clamp(b.radius, 0, 60, 0)}px;">`;
       return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td align="${b.align}">${b.link && !edit ? `<a href="${esc(url(b.link))}">${img}</a>` : img}</td></tr></table>`;
@@ -148,7 +149,7 @@ function blockHtml(b, c) {
     }
     case 'video': {
       const th = b.thumb || youtubeThumb(b.url);
-      if (!th) return edit ? `<div class="mpb-imgph" data-ph="video">▶️<br><b>Add a video</b><br><small>Paste a YouTube link, or a picture and a link</small></div>` : '';
+      if (!th) return edit ? `<div class="mpb-imgph" data-ph="video">${icon('play', 24)}<br><b>Add a video</b><br><small>Paste a YouTube link, or a picture and a link</small></div>` : '';
       return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td align="center"><a href="${edit ? '#' : esc(url(b.url))}"><img src="${esc(th)}" alt="${esc(b.alt)}" width="${colW || 552}" style="display:block;width:100%;max-width:100%;height:auto;border:0;border-radius:${clamp(b.radius, 0, 40, 6)}px;"></a></td></tr><tr><td align="center" style="padding-top:8px;"><a href="${edit ? '#' : esc(url(b.url))}" style="color:${s.link};font-size:14px;font-weight:700;text-decoration:none;">▶ ${esc(b.alt || 'Watch the video')}</a></td></tr></table>`;
     }
     case 'menu': {
@@ -238,8 +239,8 @@ export function createBuilder(host, doc, onChange, env = {}) {
   const setSaved = (a) => { try { localStorage.setItem('mp.savedRows', JSON.stringify(a.slice(0, 40))); } catch {} };
 
   host.innerHTML = `<div class="mpb">
-    <div class="mpb-top"><button class="small" id="mpb-undo" title="Undo (Ctrl+Z)">↶ Undo</button><button class="small" id="mpb-redo" title="Redo (Ctrl+Y)">↷ Redo</button>
-      <span class="grow"></span><div class="seg" id="mpb-dev"><button data-d="desktop">🖥 Desktop</button><button data-d="mobile">📱 Phone</button></div></div>
+    <div class="mpb-top"><button class="small" id="mpb-undo" title="Undo (Ctrl+Z)">Undo</button><button class="small" id="mpb-redo" title="Redo (Ctrl+Y)">Redo</button>
+      <span class="grow"></span><div class="seg" id="mpb-dev"><button data-d="desktop">Desktop</button><button data-d="mobile">Phone</button></div></div>
     <div class="mpb-fmt" id="mpb-fmt"><span class="hint">Click any text to type. Select words to format them.</span></div>
     <div class="mpb-grid">
       <aside class="mpb-pal" id="mpb-pal"></aside>
@@ -269,8 +270,8 @@ export function createBuilder(host, doc, onChange, env = {}) {
     const W = device === 'mobile' ? 375 : clamp(doc.settings.width, 400, 720, 600);
     canvas.style.cssText = `background:${doc.settings.bg};`;
     canvas.innerHTML = `<div class="mpb-card" style="width:${W}px;max-width:100%;margin:0 auto;background:${esc(doc.settings.card)};border-radius:${clamp(doc.settings.radius, 0, 30, 8)}px;font-family:${esc(doc.settings.font)};font-size:${clamp(doc.settings.size, 12, 22, 16)}px;line-height:1.6;color:${esc(doc.settings.color)};">${docToHtml(doc, { edit: true })}${doc.rows.length ? '' : '<div class="mpb-empty big">Drag a layout or a block here to start</div>'}</div>`;
-    $$('[data-r]', canvas).forEach((el) => { el.insertAdjacentHTML('afterbegin', `<div class="mpb-tools mpb-rt"><span draggable="true" data-dragr title="Drag to move this row">⠿ Row</span><button data-ra="up" title="Move up">▲</button><button data-ra="down" title="Move down">▼</button><button data-ra="dup" title="Duplicate">⧉</button><button data-ra="save" title="Save as a reusable section">💾</button><button data-ra="del" title="Delete row">🗑</button></div>`); });
-    $$('.mpb-b', canvas).forEach((el) => { el.insertAdjacentHTML('afterbegin', `<div class="mpb-tools mpb-bt"><span draggable="true" data-dragb title="Drag to move">⠿</span><button data-ba="up" title="Move up">▲</button><button data-ba="down" title="Move down">▼</button><button data-ba="dup" title="Duplicate">⧉</button><button data-ba="del" title="Delete">🗑</button></div>`); });
+    $$('[data-r]', canvas).forEach((el) => { el.insertAdjacentHTML('afterbegin', `<div class="mpb-tools mpb-rt"><span draggable="true" data-dragr title="Drag to move this row">${icon('grip', 14)} Row</span><button data-ra="up" class="mpb-up" title="Move up">${icon('chevronDown', 14, 'Move up')}</button><button data-ra="down" title="Move down">${icon('chevronDown', 14, 'Move down')}</button><button data-ra="dup" title="Duplicate">${icon('copy', 14, 'Duplicate')}</button><button data-ra="save" title="Save as a reusable section">${icon('star', 14, 'Save as a section')}</button><button data-ra="del" title="Delete row">${icon('trash', 14, 'Delete row')}</button></div>`); });
+    $$('.mpb-b', canvas).forEach((el) => { el.insertAdjacentHTML('afterbegin', `<div class="mpb-tools mpb-bt"><span draggable="true" data-dragb title="Drag to move">${icon('grip', 14)}</span><button data-ba="up" class="mpb-up" title="Move up">${icon('chevronDown', 14, 'Move up')}</button><button data-ba="down" title="Move down">${icon('chevronDown', 14, 'Move down')}</button><button data-ba="dup" title="Duplicate">${icon('copy', 14, 'Duplicate')}</button><button data-ba="del" title="Delete">${icon('trash', 14, 'Delete')}</button></div>`); });
     mark();
   }
   const mark = () => { $$('.sel', canvas).forEach((e) => e.classList.remove('sel')); if (sel) $(`[data-${sel.type === 'block' ? 'b' : 'r'}="${sel.id}"]`, canvas)?.classList.add('sel'); };
@@ -279,10 +280,10 @@ export function createBuilder(host, doc, onChange, env = {}) {
   function drawPal() {
     const tab = (k, l) => `<button data-pt="${k}" class="${ptab === k ? 'on' : ''}">${l}</button>`;
     let body = '';
-    if (ptab === 'content') body = `<div class="mpb-tiles">${Object.entries(LABELS).map(([t, [ic, l]]) => `<div class="mpb-tile" draggable="true" data-add="${t}" title="Drag onto the email, or click to add"><span>${ic}</span>${l}</div>`).join('')}</div>`;
+    if (ptab === 'content') body = `<div class="mpb-tiles">${Object.entries(LABELS).map(([t, [ic, l]]) => `<div class="mpb-tile" draggable="true" data-add="${t}" title="Drag onto the email, or click to add"><span>${icon(ic, 18)}</span>${l}</div>`).join('')}</div>`;
     else if (ptab === 'layouts') body = `<p class="hint">Rows hold your content. Drag one in, then drop blocks into its columns.</p><div class="mpb-lays">${Object.entries(LAYOUTS).map(([k, ws]) => `<div class="mpb-lay" draggable="true" data-layout="${k}" title="Drag onto the email, or click to add"><div>${ws.map((w) => `<i style="flex:${w}"></i>`).join('')}</div><small>${ws.map((w) => Math.round(w)).join(' / ')}</small></div>`).join('')}</div>`;
-    else body = `<p class="hint">Ready-made sections. Drag one in and change the words.</p><div class="mpb-secs">${SECTIONS.map(([n, ic], i) => `<div class="mpb-sec" draggable="true" data-section="${i}"><span>${ic}</span>${esc(n)}</div>`).join('')}</div>
-      <h4 class="mh">Your saved sections</h4>${saved().map((r, i) => `<div class="mpb-sec" draggable="true" data-mine="${i}"><span>💾</span>${esc(r.name)}<button class="small ghost" data-rmmine="${i}" title="Remove">✕</button></div>`).join('') || '<p class="hint">Use 💾 on a row to keep it here for next time.</p>'}`;
+    else body = `<p class="hint">Ready-made sections. Drag one in and change the words.</p><div class="mpb-secs">${SECTIONS.map(([n, ic], i) => `<div class="mpb-sec" draggable="true" data-section="${i}"><span>${icon(ic, 16)}</span>${esc(n)}</div>`).join('')}</div>
+      <h4 class="mh">Your saved sections</h4>${saved().map((r, i) => `<div class="mpb-sec" draggable="true" data-mine="${i}"><span>${icon('star', 16)}</span>${esc(r.name)}<button class="small ghost" data-rmmine="${i}" title="Remove" aria-label="Remove">${icon('x', 14)}</button></div>`).join('') || '<p class="hint">Use the star on a row to keep it here for next time.</p>'}`;
     pal.innerHTML = `<div class="mpb-ptabs">${tab('content', 'Content')}${tab('layouts', 'Layouts')}${tab('sections', 'Sections')}</div>${body}`;
   }
 
@@ -298,21 +299,21 @@ export function createBuilder(host, doc, onChange, env = {}) {
       case 'check': return `<label class="field" style="display:flex;gap:8px;align-items:center"><input type="checkbox" ${d} ${v ? 'checked' : ''}> ${spec.label}</label>`;
       case 'area': return `<div class="field"><label>${spec.label}</label><textarea ${d} rows="7" spellcheck="false" style="font-family:monospace;font-size:12px">${esc(v)}</textarea></div>`;
       case 'note': return `<p class="hint">${spec.text}</p>`;
-      case 'list': return `<div class="field"><label>${spec.label}</label>${(o[spec.k] || []).map((it, i) => `<div class="mpb-li" data-i="${i}">${spec.names ? `<select data-li="n" data-i="${i}">${spec.names.map((n) => `<option ${n === it.n ? 'selected' : ''}>${n}</option>`).join('')}</select>` : `<input data-li="n" data-i="${i}" value="${esc(it.n)}" placeholder="Label">`}<input data-li="u" data-i="${i}" value="${esc(it.u)}" placeholder="https://…"><button class="small ghost" data-lirm="${i}" title="Remove">✕</button></div>`).join('')}<button class="small" data-liadd="${spec.k}">＋ Add</button></div>`;
+      case 'list': return `<div class="field"><label>${spec.label}</label>${(o[spec.k] || []).map((it, i) => `<div class="mpb-li" data-i="${i}">${spec.names ? `<select data-li="n" data-i="${i}">${spec.names.map((n) => `<option ${n === it.n ? 'selected' : ''}>${n}</option>`).join('')}</select>` : `<input data-li="n" data-i="${i}" value="${esc(it.n)}" placeholder="Label">`}<input data-li="u" data-i="${i}" value="${esc(it.u)}" placeholder="https://…"><button class="small ghost" data-lirm="${i}" title="Remove" aria-label="Remove">${icon('x', 14)}</button></div>`).join('')}<button class="small" data-liadd="${spec.k}">${icon('plus', 14)} Add</button></div>`;
       case 'image': return `<div class="field"><label>Picture</label>${val(o, 'path') || o.src ? `<img class="mpb-thumb" src="${esc(o.path || o.src)}" alt="">` : ''}
-        <div class="row" style="gap:6px;flex-wrap:wrap"><button class="small primary" data-up="1">⬆ Upload</button><button class="small" data-lib="1">🖼 My pictures</button>${o.src || o.path ? '<button class="small ghost" data-noimg="1">Remove</button>' : ''}</div>
+        <div class="row" style="gap:6px;flex-wrap:wrap"><button class="small primary" data-up="1">${icon('upload', 14)} Upload</button><button class="small" data-lib="1">${icon('image', 14)} My pictures</button>${o.src || o.path ? '<button class="small ghost" data-noimg="1">Remove</button>' : ''}</div>
         <input type="file" id="mpb-file" accept="image/png,image/jpeg,image/gif,image/webp" hidden><input ${d} value="${esc(o.path ? '' : o.src)}" placeholder="…or paste a picture address (https://…)" style="margin-top:6px">
-        ${/localhost|127\.0\.0\.1/.test(base()) && o.path ? '<p class="hint" style="color:var(--warn)">⚠ Uploaded pictures only show for your readers once MailPilot is online at a public address (Settings).</p>' : ''}<div id="mpb-lib"></div></div>`;
+        ${/localhost|127\.0\.0\.1/.test(base()) && o.path ? `<p class="hint" style="color:var(--warn)">${icon('alert', 14)} Uploaded pictures only show for your readers once MailPilot is online at a public address (Settings).</p>` : ''}<div id="mpb-lib"></div></div>`;
       default: return `<div class="field"><label>${spec.label}</label><input ${d} value="${esc(v)}" ${spec.ph ? `placeholder="${esc(spec.ph)}"` : ''}></div>`;
     }
   }
   function drawProps() {
     const b = sel?.type === 'block' ? findBlock(sel.id)?.b : null, r = sel?.type === 'row' ? findRow(sel.id) : null;
-    if (b) props.innerHTML = `<h3>${LABELS[b.type][0]} ${LABELS[b.type][1]}</h3>${FORMS[b.type].map((sp) => control(b, sp, 'b')).join('')}<hr>${SPACING.map((sp) => control(b, sp, 'b')).join('')}${control(b, C('bgc', 'Background behind this block'), 'b').replace('data-reset', 'data-reset')}<button class="small ghost" data-bgc="1">No background</button><div class="row" style="margin-top:14px"><button class="small" data-pa="dup">⧉ Duplicate</button><button class="small danger" data-pa="del">🗑 Delete</button></div>`;
-    else if (r) props.innerHTML = `<h3>▥ Row</h3><div class="field"><label>Columns</label><div class="mpb-lays small">${Object.entries(LAYOUTS).map(([k, ws]) => `<div class="mpb-lay ${JSON.stringify(ws) === JSON.stringify(r.layout) ? 'on' : ''}" data-setlay="${k}"><div>${ws.map((w) => `<i style="flex:${w}"></i>`).join('')}</div></div>`).join('')}</div></div>
+    if (b) props.innerHTML = `<h3>${icon(LABELS[b.type][0], 16)} ${LABELS[b.type][1]}</h3>${FORMS[b.type].map((sp) => control(b, sp, 'b')).join('')}<hr>${SPACING.map((sp) => control(b, sp, 'b')).join('')}${control(b, C('bgc', 'Background behind this block'), 'b').replace('data-reset', 'data-reset')}<button class="small ghost" data-bgc="1">No background</button><div class="row" style="margin-top:14px"><button class="small" data-pa="dup">${icon('copy', 14)} Duplicate</button><button class="small danger" data-pa="del">${icon('trash', 14)} Delete</button></div>`;
+    else if (r) props.innerHTML = `<h3>${icon('templates', 16)} Row</h3><div class="field"><label>Columns</label><div class="mpb-lays small">${Object.entries(LAYOUTS).map(([k, ws]) => `<div class="mpb-lay ${JSON.stringify(ws) === JSON.stringify(r.layout) ? 'on' : ''}" data-setlay="${k}"><div>${ws.map((w) => `<i style="flex:${w}"></i>`).join('')}</div></div>`).join('')}</div></div>
       ${control(r, C('bg', 'Row background'), 'r')}<button class="small ghost" data-bgr="1">No background</button>${control(r, N('py', 'Space above and below', 0, 80), 'r')}${control(r, N('px', 'Space at the sides (0 = edge to edge)', 0, 60), 'r')}${r.cols.length > 1 ? control(r, N('gap', 'Space between columns', 0, 48), 'r') : ''}
-      <div class="row" style="margin-top:14px"><button class="small" data-pa="rdup">⧉ Duplicate</button><button class="small danger" data-pa="rdel">🗑 Delete row</button></div>`;
-    else props.innerHTML = `<h3>🎨 Email design</h3><p class="hint">Click something in the email to change it. These settings apply to the whole email.</p>${DESIGN.map((sp) => control(doc.settings, sp, 's')).join('')}`;
+      <div class="row" style="margin-top:14px"><button class="small" data-pa="rdup">${icon('copy', 14)} Duplicate</button><button class="small danger" data-pa="rdel">${icon('trash', 14)} Delete row</button></div>`;
+    else props.innerHTML = `<h3>${icon('settings', 16)} Email design</h3><p class="hint">Click something in the email to change it. These settings apply to the whole email.</p>${DESIGN.map((sp) => control(doc.settings, sp, 's')).join('')}`;
   }
   const select = (type, id) => { sel = type ? { type, id } : null; mark(); drawProps(); };
 
@@ -372,7 +373,7 @@ export function createBuilder(host, doc, onChange, env = {}) {
     const box = $('#mpb-lib', props); if (!box) return;
     box.innerHTML = '<p class="hint">Loading…</p>';
     try { lib = await api('/images'); } catch { lib = []; }
-    box.innerHTML = lib.length ? `<div class="mpb-libgrid">${lib.map((i) => `<div class="mpb-libi"><img src="${esc(i.path)}" alt="${esc(i.name)}" data-pick="${i.id}" title="${esc(i.name)}"><button class="small ghost" data-del="${i.id}" title="Delete this picture">✕</button></div>`).join('')}</div>` : '<p class="hint">No pictures yet. Upload one first.</p>';
+    box.innerHTML = lib.length ? `<div class="mpb-libgrid">${lib.map((i) => `<div class="mpb-libi"><img src="${esc(i.path)}" alt="${esc(i.name)}" data-pick="${i.id}" title="${esc(i.name)}"><button class="small ghost" data-del="${i.id}" title="Delete this picture" aria-label="Delete this picture">${icon('x', 14)}</button></div>`).join('')}</div>` : '<p class="hint">No pictures yet. Upload one first.</p>';
     box.onclick = async (e) => {
       const pick = e.target.closest('[data-pick]'), del = e.target.closest('[data-del]');
       if (pick) { const im = lib.find((x) => x.id == pick.dataset.pick), b = findBlock(sel.id)?.b; if (b && im) { b.path = im.path; b.src = ''; changed(); drawProps(); } }
@@ -440,7 +441,7 @@ export function createBuilder(host, doc, onChange, env = {}) {
   function fmtBar(on) {
     const bar = $('#mpb-fmt');
     if (!on) { bar.innerHTML = '<span class="hint">Click any text to type. Select words to format them.</span>'; return; }
-    bar.innerHTML = `<button data-c="bold" title="Bold (Ctrl+B)"><b>B</b></button><button data-c="italic" title="Italic"><i>I</i></button><button data-c="underline" title="Underline"><u>U</u></button><button data-c="insertUnorderedList" title="Bullet list">• List</button><button data-c="insertOrderedList" title="Numbered list">1. List</button><button data-c="link" title="Link">🔗 Link</button><button data-c="unlink" title="Remove link">⛓ Unlink</button><input type="color" id="mpb-tc" value="#222222" title="Text colour" style="width:34px;height:28px;padding:1px"><select id="mpb-mg"><option value="">＋ Merge tags…</option><option value="{{first_name|there}}">First name</option><option value="{{last_name}}">Last name</option><option value="{{name}}">Full name</option><option value="{{email}}">Email</option><option value="{{unsubscribe_url}}">Unsubscribe link</option></select>`;
+    bar.innerHTML = `<button data-c="bold" title="Bold (Ctrl+B)"><b>B</b></button><button data-c="italic" title="Italic"><i>I</i></button><button data-c="underline" title="Underline"><u>U</u></button><button data-c="insertUnorderedList" title="Bullet list">• List</button><button data-c="insertOrderedList" title="Numbered list">1. List</button><button data-c="link" title="Link">${icon('link', 14)} Link</button><button data-c="unlink" title="Remove link">Unlink</button><input type="color" id="mpb-tc" value="#222222" title="Text colour" style="width:34px;height:28px;padding:1px"><select id="mpb-mg"><option value="">Merge tags…</option><option value="{{first_name|there}}">First name</option><option value="{{last_name}}">Last name</option><option value="{{name}}">Full name</option><option value="{{email}}">Email</option><option value="{{unsubscribe_url}}">Unsubscribe link</option></select>`;
   }
   const bar = $('#mpb-fmt');
   bar.addEventListener('mousedown', (e) => { if (e.target.closest('button')) { e.preventDefault(); const s = getSelection(); savedRange = s.rangeCount ? s.getRangeAt(0).cloneRange() : null; } });
@@ -501,7 +502,8 @@ export function createBuilder(host, doc, onChange, env = {}) {
     const row = el.closest('.mpb-r');
     if (isBlockDrag()) {
       const blk = el.closest('.mpb-b');
-      if (blk && !(drag.k === 'moveb' && blk.dataset.b === drag.id)) { const r = blk.getBoundingClientRect(), after = e.clientY > r.top + r.height / 2; return { at: 'block', id: blk.dataset.b, after, rect: rel({ left: r.left, width: r.width, top: after ? r.bottom - 1 : r.top - 1, height: 3 }) }; }
+      if (blk && drag.k === 'moveb' && blk.dataset.b === drag.id) return null;   // let go on itself: it stays where it is
+      if (blk) { const r = blk.getBoundingClientRect(), after = e.clientY > r.top + r.height / 2; return { at: 'block', id: blk.dataset.b, after, rect: rel({ left: r.left, width: r.width, top: after ? r.bottom - 1 : r.top - 1, height: 3 }) }; }
       let col = el.closest('.mpb-col');
       if (!col && row) { const cols = $$('.mpb-col', row); col = cols.find((c) => { const r = c.getBoundingClientRect(); return e.clientX >= r.left && e.clientX <= r.right; }) || cols[0]; }
       if (col) { const r = col.getBoundingClientRect(); return { at: 'col', col: col.dataset.col, rect: rel({ left: r.left, width: r.width, top: r.bottom - 3, height: 3 }) }; }
@@ -549,7 +551,7 @@ export function createBuilder(host, doc, onChange, env = {}) {
 
   // ----- top bar and keys
   $('#mpb-undo').onclick = () => go(hi - 1); $('#mpb-redo').onclick = () => go(hi + 1);
-  $('#mpb-dev').onclick = (e) => { const d = e.target.dataset.d; if (d) { device = d; $$('#mpb-dev button').forEach((b) => b.classList.toggle('on', b.dataset.d === d)); draw(); mark(); } };
+  $('#mpb-dev').onclick = (e) => { const d = e.target.closest('[data-d]')?.dataset.d; if (d) { device = d; $$('#mpb-dev button').forEach((b) => b.classList.toggle('on', b.dataset.d === d)); draw(); mark(); } };
   $$('#mpb-dev button').forEach((b) => b.classList.toggle('on', b.dataset.d === device));
   host.addEventListener('keydown', (e) => {
     const typing = e.target.closest?.('[contenteditable],input,textarea,select');

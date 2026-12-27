@@ -2,7 +2,8 @@
 // plus the tools people need when they write or paste their own email HTML:
 // upload a .html file, tidy the code, move <style> rules into the tags ("inline CSS"), wrap a fragment in a ready email
 // template, insert tested snippets, and a checker that points at the things email programs break on.
-import { createMenu } from './ui.js';
+import { createMenu, readText } from './ui.js';
+import { icon } from './icons.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -71,7 +72,7 @@ export function wrapEmail(fragment) {
 }
 
 export const SNIPPETS = [
-  ['🔘 Button', `<table role="presentation" cellpadding="0" cellspacing="0" border="0">
+  ['Button', `<table role="presentation" cellpadding="0" cellspacing="0" border="0">
   <tr>
     <td style="border-radius:6px; background:#2563eb;">
       <a href="https://example.com" style="display:inline-block; padding:13px 28px; font-family:Arial, Helvetica, sans-serif; font-size:16px; font-weight:bold; color:#ffffff; text-decoration:none;">Click me</a>
@@ -79,8 +80,8 @@ export const SNIPPETS = [
   </tr>
 </table>
 `],
-  ['🖼 Image', '<img src="https://example.com/picture.jpg" alt="Describe the picture" width="552" style="display:block; width:100%; max-width:100%; height:auto; border:0;">\n'],
-  ['▥ Two columns (stack on phones)', `<!--[if mso]><table role="presentation" width="100%"><tr><td width="50%" valign="top"><![endif]-->
+  ['Image', '<img src="https://example.com/picture.jpg" alt="Describe the picture" width="552" style="display:block; width:100%; max-width:100%; height:auto; border:0;">\n'],
+  ['Two columns (stack on phones)', `<!--[if mso]><table role="presentation" width="100%"><tr><td width="50%" valign="top"><![endif]-->
 <div class="col" style="display:inline-block; width:100%; max-width:276px; vertical-align:top;">
   <p style="margin:0 0 14px;">Left column</p>
 </div>
@@ -90,12 +91,12 @@ export const SNIPPETS = [
 </div>
 <!--[if mso]></td></tr></table><![endif]-->
 `],
-  ['➖ Divider', '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td style="border-top:1px solid #e5e7eb; font-size:0; line-height:0;">&nbsp;</td></tr></table>\n'],
-  ['↕ Space', '<div style="height:24px; line-height:24px; font-size:1px;">&nbsp;</div>\n'],
-  ['🙈 Hidden preview text', '<div style="display:none; max-height:0; overflow:hidden; opacity:0; color:transparent;">The short line shown after the subject in inboxes.</div>\n'],
-  ['🌐 Social links', '<p style="margin:0; text-align:center; font-size:14px;"><a href="https://facebook.com/" style="color:#2563eb; text-decoration:none; margin:0 8px;">Facebook</a> <a href="https://instagram.com/" style="color:#2563eb; text-decoration:none; margin:0 8px;">Instagram</a> <a href="https://linkedin.com/" style="color:#2563eb; text-decoration:none; margin:0 8px;">LinkedIn</a></p>\n'],
-  ['🦶 Footer with unsubscribe', '<p style="margin:0; font-size:12px; line-height:1.5; color:#6b7280; text-align:center;">Your company name · Your street address, City<br><a href="{{unsubscribe_url}}" style="color:#6b7280;">Unsubscribe</a></p>\n'],
-  ['🔤 Greeting with first name', '{{first_name|there}}'],
+  ['Divider', '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td style="border-top:1px solid #e5e7eb; font-size:0; line-height:0;">&nbsp;</td></tr></table>\n'],
+  ['Space', '<div style="height:24px; line-height:24px; font-size:1px;">&nbsp;</div>\n'],
+  ['Hidden preview text', '<div style="display:none; max-height:0; overflow:hidden; opacity:0; color:transparent;">The short line shown after the subject in inboxes.</div>\n'],
+  ['Social links', '<p style="margin:0; text-align:center; font-size:14px;"><a href="https://facebook.com/" style="color:#2563eb; text-decoration:none; margin:0 8px;">Facebook</a> <a href="https://instagram.com/" style="color:#2563eb; text-decoration:none; margin:0 8px;">Instagram</a> <a href="https://linkedin.com/" style="color:#2563eb; text-decoration:none; margin:0 8px;">LinkedIn</a></p>\n'],
+  ['Footer with unsubscribe', '<p style="margin:0; font-size:12px; line-height:1.5; color:#6b7280; text-align:center;">Your company name · Your street address, City<br><a href="{{unsubscribe_url}}" style="color:#6b7280;">Unsubscribe</a></p>\n'],
+  ['Greeting with first name', '{{first_name|there}}'],
 ];
 
 // ---------------------------------------------------------------- tidy the code
@@ -229,16 +230,16 @@ export async function createCodeEditor(host, o = {}) {
   const { value = '', onChange = () => {}, toast = () => {}, onUpload } = o;
   const menu = createMenu();
   host.innerHTML = `<div class="hc-bar" role="toolbar" aria-label="HTML tools">
-      <button class="small" data-a="upload" title="Open an .html file from your computer. You can also drop one onto the editor.">📂 Upload HTML</button>
-      <button class="small" data-a="format" title="Tidy the indentation (Shift+Alt+F)">✨ Format</button>
-      <button class="small" data-a="inline" title="Many email programs ignore <style>. This moves the rules into each tag.">🧷 Inline CSS</button>
-      <button class="small" data-a="wrap" title="Put loose HTML inside a full, responsive email page">📐 Email template</button>
-      <button class="small" data-a="snip">＋ Snippet ▾</button>
-      <button class="small" data-a="find" title="Find and replace (Ctrl+F)">🔍 Find</button>
-      <button class="small" data-a="wraplines" title="Wrap long lines">↩ Wrap</button>
-      <button class="small" data-a="download" title="Save this email as a .html file">⬇ Download</button>
+      <button class="small" data-a="upload" title="Open an .html file from your computer. You can also drop one onto the editor.">${icon('upload', 14)} Upload HTML</button>
+      <button class="small" data-a="format" title="Tidy the indentation (Shift+Alt+F)">${icon('sparkle', 14)} Format</button>
+      <button class="small" data-a="inline" title="Many email programs ignore <style>. This moves the rules into each tag.">${icon('code', 14)} Inline CSS</button>
+      <button class="small" data-a="wrap" title="Put loose HTML inside a full, responsive email page">${icon('templates', 14)} Email template</button>
+      <button class="small" data-a="snip">${icon('plus', 14)} Snippet ${icon('chevronDown', 14)}</button>
+      <button class="small" data-a="find" title="Find and replace (Ctrl+F)">${icon('search', 14)} Find</button>
+      <button class="small" data-a="wraplines" title="Wrap long lines">Wrap</button>
+      <button class="small" data-a="download" title="Save this email as a .html file">${icon('download', 14)} Download</button>
       <span class="grow"></span><button class="small" data-a="issues" id="hc-count" title="Show what email programs may break on"></button></div>
-    <div class="hc-wrap"><div class="hc-drop" hidden>📂 Drop your .html file to load it</div><textarea class="hc-ta"></textarea></div>
+    <div class="hc-wrap"><div class="hc-drop" hidden>${icon('upload', 20)} Drop your .html file to load it</div><textarea class="hc-ta"></textarea></div>
     <div class="hc-issues" id="hc-issues" hidden></div><input type="file" class="hc-file" accept=".html,.htm,.txt,text/html,text/plain" hidden>`;
   const $ = (q) => host.querySelector(q);
   const CM = await loadCM();
@@ -252,6 +253,11 @@ export async function createCodeEditor(host, o = {}) {
     },
   });
   ed.setValue(value);
+  // Tab indents inside the code, so keyboard users need a way out: Esc, then Tab, moves on to the next control
+  ed.getInputField().setAttribute('aria-label', 'Email HTML code. Press Escape, then Tab, to leave the editor.');
+  const leave = { name: 'leave', Tab: false, 'Shift-Tab': false };
+  ed.on('keydown', (c, e) => { if (e.key === 'Escape') c.addKeyMap(leave); else if (!['Tab', 'Shift'].includes(e.key)) c.removeKeyMap('leave'); });
+  ed.on('blur', (c) => c.removeKeyMap('leave'));
   ed.on('inputRead', (c, ch) => { if (ch.text[0] === '<') CM.showHint(c, { hint: CM.hint.html, completeSingle: false }); });
 
   let timer = 0, silent = false;
@@ -261,9 +267,9 @@ export async function createCodeEditor(host, o = {}) {
     const list = lintHtml(ed.getValue());
     const e = list.filter((x) => x.lvl === 'error').length, w = list.filter((x) => x.lvl === 'warn').length;
     const btn = $('#hc-count');
-    btn.textContent = !list.length ? '✓ No problems found' : e ? `✖ ${e} problem${e > 1 ? 's' : ''}${w ? ` · ${w} warning${w > 1 ? 's' : ''}` : ''}` : w ? `⚠ ${w} warning${w > 1 ? 's' : ''}` : `ℹ ${list.length} tip${list.length > 1 ? 's' : ''}`;
+    btn.innerHTML = icon(!list.length ? 'check' : e ? 'x' : w ? 'alert' : 'info', 14) + ' ' + (!list.length ? 'No problems found' : e ? `${e} problem${e > 1 ? 's' : ''}${w ? ` · ${w} warning${w > 1 ? 's' : ''}` : ''}` : w ? `${w} warning${w > 1 ? 's' : ''}` : `${list.length} tip${list.length > 1 ? 's' : ''}`);
     btn.dataset.lvl = e ? 'error' : w ? 'warn' : 'ok';
-    $('#hc-issues').innerHTML = list.length ? list.map((x) => `<div class="hc-i ${x.lvl}" ${x.line ? `data-line="${x.line}"` : ''}><span>${{ error: '✖', warn: '⚠', info: 'ℹ' }[x.lvl]}</span><div>${esc(x.msg)}</div>${x.line ? `<button class="small ghost" data-line="${x.line}">Line ${x.line}</button>` : ''}</div>`).join('') : '<p class="hint" style="padding:10px">Nothing to fix. Always send a test to yourself to see it in a real inbox.</p>';
+    $('#hc-issues').innerHTML = list.length ? list.map((x) => `<div class="hc-i ${x.lvl}" ${x.line ? `data-line="${x.line}"` : ''}><span>${icon({ error: 'x', warn: 'alert', info: 'info' }[x.lvl], 14, { error: 'Problem', warn: 'Warning', info: 'Tip' }[x.lvl])}</span><div>${esc(x.msg)}</div>${x.line ? `<button class="small ghost" data-line="${x.line}">Line ${x.line}</button>` : ''}</div>`).join('') : '<p class="hint" style="padding:10px">Nothing to fix. Always send a test to yourself to see it in a real inbox.</p>';
   }
   ed.on('change', () => { if (!silent) onChange(ed.getValue()); clearTimeout(timer); timer = setTimeout(check, 500); });
   check();
@@ -274,7 +280,7 @@ export async function createCodeEditor(host, o = {}) {
     if (!file) return;
     if (file.size > 1.5 * 1024 * 1024) return toast('That file is over 1.5 MB. Email HTML should be far smaller (Gmail cuts off emails over 102 KB).', true);
     if (/\.(zip|docx?|pdf|png|jpe?g|gif)$/i.test(file.name)) return toast('Please choose an .html file. For a .zip, open it and upload the .html inside, then upload its pictures in the builder.', true);
-    const text = await file.text();
+    const text = await readText(file);
     if (/\u0000/.test(text.slice(0, 2000))) return toast('That does not look like a text/HTML file.', true);
     if (ed.getValue().trim() && ed.getValue() !== BOILERPLATE && !confirm('Replace what is in the editor with “' + file.name + '”? You can undo with Ctrl+Z.')) return;
     replaceAll(text); toast(`Loaded ${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`); onUpload?.(file);
