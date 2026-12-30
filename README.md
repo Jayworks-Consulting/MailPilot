@@ -53,6 +53,10 @@ Then open http://localhost:3417. To practise without sending anything, add a **T
 
 Installation, hosting setup, domain authentication (SPF, DKIM, DMARC), moving your contacts over and training are available as a paid service from **Jayworks Consulting**: email [jayworksconsulting@gmail.com](mailto:jayworksconsulting@gmail.com). Do not send passwords or contact lists by email.
 
+## Acknowledgements
+
+Some of the writing checks and ready-made sequences draw on the guidance in [marketingskills](https://github.com/coreyhaines31/marketingskills) by Corey Haines (MIT licence).
+
 ## Licence
 
 Copyright © 2026 Jayworks Consulting.
@@ -248,7 +252,7 @@ To let clients open report and approval links at any time, and to send scheduled
 ## Automations
 
 **The visual flow builder.** Open an automation and you see it drawn as a flow, from the start down to the finish.
-- **Start from a ready-made one:** Welcome series, Follow up on interest (different emails for people who clicked and people who did not), Win back quiet subscribers, Birthday wish, Thank people who click, or a blank flow. Change the words and you are done.
+- **Start from a ready-made one:** Welcome series, Nurture new leads, Follow up on interest (different emails for people who clicked and people who did not), Win back quiet subscribers, Look after new customers, Birthday wish, Thank people who click, or a blank flow. Replace the [bracketed notes] with your own words; nothing sends while one is left in.
 - **Add steps** by pressing **＋** between any two boxes, by clicking a step in the bar at the top, or by dragging it into place. Steps: send an email, wait, **if / else**, change tags, change lists, stop.
 - **If / else splits the flow in two**: *Yes* on the left, *No* on the right, each with its own steps, and both sides meet again underneath. Branches can hold more branches. Leave a side empty if nothing should happen there.
 - **Move things by dragging the ⠿ grip** (into another branch too), duplicate with ⧉, delete with 🗑. Click any box to change it in the panel on the right: wait times with quick picks, the email's subject, “Write the email” (any format), **Send me a test**, tags, lists and the question to ask.
@@ -368,6 +372,8 @@ Guidance for the person writing and sending. It uses rules and your own history;
 ## Signup forms
 **Share links and QR codes:** open a form, then the **Share and QR** tab. Pick where you will share it (Instagram, WhatsApp, a flyer, an event, or your own name for the place) and MailPilot makes a link ending in `?src=instagram` and a matching **QR code** you can download (PNG, or SVG for print) or print on a ready-made sign. The same form can have a different link and QR code for every place. When someone signs up through it, MailPilot remembers the place, and the same tab shows, for each place, how many people opened the form, how many signed up and the share who did. You can also find people by place (segment rule *Signed up through…*), see it on their profile, and it is a column in the contacts download. A form pasted on a website can carry a tag too: add `data-source="partner-site"` to the pasted script. Tags are tidied to short lowercase labels; a person already on your list keeps their original place; opening a link from the editor is not counted as a visit.
 
+
+A pop-up form can show after a wait, part-way down the page, when the visitor is about to leave, or from a button.
 
 Let people subscribe from your website. Open **Forms**, pick a ready-made start (newsletter, newsletter with a name, free download, event, waiting list), and the editor opens with a **live preview** beside it. Changes save by themselves.
 

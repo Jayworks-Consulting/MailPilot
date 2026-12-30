@@ -58,6 +58,9 @@ import { privacySettings, privacyView, savePrivacy, checkEmail, captchaHtml, cap
 import { TEMPLATES as SURVEY_TEMPLATES, getSurvey, createSurvey, updateSurvey, setSurveyStatus, deleteSurvey, scaleOf, isValidAnswer, hasFirstQuestion, validateSubmission, saveSubmission, myAnswers, cleanSurvey, cleanTheme as cleanSurveyTheme, tooManyAnonymous, results as surveyResults, exportCsv as surveyCsv, responseCount as surveyResponses, sentCount as surveySent, publicLink, expandSurveyTags, previewBlock as surveyEmailBlock, notOpen as surveysNotOpen, QTYPES as SURVEY_QTYPES } from './lib/surveys.js';
 import * as SP from './lib/surveypage.js';
 import { buildEmail, analyze, newToken, SAMPLE_CONTACT, safeJson, esc, htmlToText, utmOf, footerSettings, cleanFooter, frameSettings, cleanFrame, SOCIALS } from './lib/render.js';
+import { unfilled, abVerdict } from './public/copychecks.js';
+// Ready-made wording has [notes] to replace; nothing goes out while one is left in.
+const needFilled = (...texts) => { const gap = unfilled(...texts); need(!gap, `Replace ${gap} with your own words first.`); };
 import { sendMail, verifyAccount, dropTransport, friendlyError, fromHeader } from './lib/mail.js';
 import { sendTimeInfo, onAuthFailure, clearAuthError, recheckAccount, startWorker, startCampaign, notifyOwner, resolveAudience, enrollInAutomations, baseUrl, delayMs, warmupDay, warmupCap, effectiveCap, sentToday } from './lib/worker.js';
 
@@ -976,6 +979,7 @@ route('POST', '/api/campaigns/:id/send', ({ params, body }) => {
   const n = resolveAudience(c.audience, 'c.id, c.tags').length;
   need(n > 0, 'Your audience has no subscribed contacts. Pick a list with contacts.');
   need(!surveysNotOpen(`${c.html} ${c.text}`).length, 'This email contains a survey that is not open yet. Open the survey first (Surveys), then send.');
+  needFilled(c.subject, c.subject_b, c.preheader, c.mode === 'text' ? c.text : c.html);
   startCampaign(c.id, scheduleTime(body.scheduled_at));
   return { ok: true, recipients: n };
 });
@@ -1070,6 +1074,7 @@ route('PUT', '/api/automations/:id', ({ params, body }) => {
   const cfg = cleanConfig(body.config || { triggers: triggersOf(cur), goals: configOf(cur).goals });
   const { steps, map } = buildSteps(body, cfg);
   checkStepSenders(steps, body.account_id);
+  if (body.active) for (const s of steps) if ((s.type || 'email') === 'email') needFilled(s.subject, s.preheader, s.mode === 'text' ? s.text : s.html);
   const before = safeJson(cur.steps, []), oldOwner = configOf(cur).flow ? compileFlow(configOf(cur).flow).owner : decompileSteps(before)?.owner;
   run('UPDATE automations SET name=?, account_id=?, trigger_list_id=?, active=?, steps=?, config=? WHERE id=?', need(String(body.name || '').trim(), 'Give the automation a name.'), body.account_id || null, mainList(cfg), body.active ? 1 : 0, JSON.stringify(steps), JSON.stringify(cfg), params.id);
   if (map && oldOwner) { remapEnrollments(cur.id, oldOwner, map); remapMessages(cur.id, oldOwner, map); } // people part-way through stay on the same step even if steps were added or removed before it
@@ -2344,17 +2349,27 @@ function applyFormTags(f, id) {
 }
 
 // the small script websites load to show a form inline or as a pop-up (it only adds a frame; the form itself stays on this server)
-const EMBED_JS = `(function(){var s=document.currentScript;if(!s)return;var ref=s.getAttribute('data-form'),src=(s.getAttribute('data-source')||'').slice(0,40),mode=s.getAttribute('data-mode')||'inline',delay=Math.max(0,+s.getAttribute('data-delay')||5),base=new URL(s.src).origin;
+const EMBED_JS = `(function(){var s=document.currentScript;if(!s)return;var ref=s.getAttribute('data-form'),src=(s.getAttribute('data-source')||'').slice(0,40),mode=s.getAttribute('data-mode')||'inline',delay=Math.max(0,+s.getAttribute('data-delay')||5),trig=s.getAttribute('data-trigger')||'delay',depth=Math.min(95,Math.max(5,+s.getAttribute('data-scroll')||50)),base=new URL(s.src).origin;
 if(!/^(w\\d+-)?\\d+$/.test(ref||''))return;
 function frame(){var i=document.createElement('iframe');i.src=base+'/f/'+ref+'?embed=1'+(src?'&src='+encodeURIComponent(src):'');i.title='Signup form';i.setAttribute('loading','lazy');i.style.cssText='border:0;width:100%;height:260px;display:block;background:transparent;color-scheme:normal';return i}
 var fr=frame(),box;
 window.addEventListener('message',function(e){var d=e.data;if(e.origin!==base||!d||d.mpForm!==ref)return;if(d.height)fr.style.height=d.height+'px';if(d.redirect&&/^https?:\\/\\//i.test(d.redirect))setTimeout(function(){location.href=d.redirect},d.height?0:0);if(d.done&&mode==='popup')setTimeout(close,3500)});
 function close(){if(box){box.remove();box=null}try{localStorage.setItem('mpf_'+ref,String(Date.now()))}catch(e){}}
-if(mode==='popup'){var seen=0;try{seen=+localStorage.getItem('mpf_'+ref)||0}catch(e){}if(Date.now()-seen<14*864e5)return;
-setTimeout(function(){box=document.createElement('div');box.setAttribute('role','dialog');box.setAttribute('aria-modal','true');box.style.cssText='position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:16px';
-var c=document.createElement('div');c.style.cssText='position:relative;width:100%;max-width:480px;max-height:92vh;overflow:auto;border-radius:14px;background:transparent';
-var x=document.createElement('button');x.type='button';x.setAttribute('aria-label','Close');x.textContent='\\u00d7';x.style.cssText='position:absolute;top:2px;right:6px;z-index:2;border:0;background:rgba(255,255,255,.9);width:30px;height:30px;border-radius:50%;font-size:20px;line-height:28px;cursor:pointer';x.onclick=close;
-box.onclick=function(e){if(e.target===box)close()};document.addEventListener('keydown',function k(e){if(e.key==='Escape'){close();document.removeEventListener('keydown',k)}});c.appendChild(x);c.appendChild(fr);box.appendChild(c);document.body.appendChild(box)},delay*1000)}
+if(mode==='popup'){
+function seen(){try{return Date.now()-(+localStorage.getItem('mpf_'+ref)||0)<14*864e5}catch(e){return false}}
+var from;
+function open(){if(box)return;from=document.activeElement;var small=window.innerWidth<600;
+box=document.createElement('div');box.setAttribute('role','dialog');box.setAttribute('aria-modal','true');box.setAttribute('aria-label','Signup form');box.style.cssText='position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.55);display:flex;align-items:'+(small?'flex-end':'center')+';justify-content:center;padding:'+(small?'0':'16px');
+var c=document.createElement('div');c.style.cssText='position:relative;width:100%;max-width:480px;max-height:'+(small?'85vh':'92vh')+';overflow:auto;border-radius:'+(small?'14px 14px 0 0':'14px')+';background:transparent';
+var x=document.createElement('button');x.type='button';x.setAttribute('aria-label','Close');x.textContent='\\u00d7';x.style.cssText='position:absolute;top:2px;right:6px;z-index:2;border:0;background:rgba(255,255,255,.9);color:#222;width:44px;height:44px;border-radius:50%;font-size:26px;line-height:40px;cursor:pointer';x.onclick=close;
+var no=document.createElement('button');no.type='button';no.textContent='No thanks';no.style.cssText='display:block;width:100%;border:0;background:#fff;color:#555;padding:12px;font:14px system-ui,sans-serif;text-decoration:underline;cursor:pointer';no.onclick=close;
+box.onclick=function(e){if(e.target===box)close()};document.addEventListener('keydown',function k(e){if(e.key==='Escape'){close();document.removeEventListener('keydown',k);if(from&&from.focus)from.focus()}});c.appendChild(x);c.appendChild(fr);c.appendChild(no);box.appendChild(c);document.body.appendChild(box);x.focus()}
+var shown=false;function auto(){if(!shown&&!seen()){shown=true;open()}}
+if(trig==='click'){var b=document.createElement('button');b.type='button';b.textContent=s.getAttribute('data-button')||'Sign up';b.className='mp-signup-button';b.style.cssText='cursor:pointer;padding:10px 18px;font:inherit';b.onclick=open;s.parentNode.insertBefore(b,s)}
+else if(!seen()){var onScroll=function(){var h=document.documentElement.scrollHeight-window.innerHeight;if(h<=0||(window.pageYOffset||document.documentElement.scrollTop)/h*100>=depth){window.removeEventListener('scroll',onScroll);auto()}};
+if(trig==='scroll')window.addEventListener('scroll',onScroll,{passive:true});
+else if(trig==='exit'){if(window.matchMedia&&window.matchMedia('(pointer:coarse)').matches)window.addEventListener('scroll',onScroll,{passive:true});else document.addEventListener('mouseout',function out(e){if(!e.relatedTarget&&e.clientY<=0){document.removeEventListener('mouseout',out);auto()}})}
+else setTimeout(auto,delay*1000)}}
 else s.parentNode.insertBefore(fr,s)})();`;
 
 function activate(contactId, listId) {
@@ -2908,7 +2923,7 @@ route('GET', '/api/campaigns/:id/analytics', ({ params }) => {
     if (best && best.r > rate.open + 0.1) insights.push(`${best.domain} readers opened most (${(best.r * 100).toFixed(0)}% vs ${(rate.open * 100).toFixed(0)}% overall).`);
     if (rate.bounce > 0.02) insights.push(`Bounce rate is ${(rate.bounce * 100).toFixed(1)}% — above the 2% safe limit. Run “Verify contacts” on the Deliverability page.`);
     if (rate.unsub > 0.01) insights.push(`${(rate.unsub * 100).toFixed(1)}% unsubscribed — higher than usual; check that the content matches what people signed up for.`);
-    if (Object.keys(st.variants).length > 1) { const a = st.variants.A, b = st.variants.B; insights.push(`A/B test: subject ${pct(b.opens, b.sent) > pct(a.opens, a.sent) ? 'B' : 'A'} had the higher open rate (${(pct(a.opens, a.sent) * 100).toFixed(0)}% vs ${(pct(b.opens, b.sent) * 100).toFixed(0)}%).`); }
+    if (Object.keys(st.variants).length > 1) { const a = st.variants.A, b = st.variants.B; insights.push(`A/B test: subject ${pct(b.opens, b.sent) > pct(a.opens, a.sent) ? 'B' : 'A'} had the higher open rate (${(pct(a.opens, a.sent) * 100).toFixed(0)}% vs ${(pct(b.opens, b.sent) * 100).toFixed(0)}%). ${abVerdict(a.opens, a.sent, b.opens, b.sent).text}`); }
     if (st.opens && sent - st.opens > 0) insights.push(`${sent - st.opens} delivered contacts did not open it. Use “Follow up” to resend to them.`);
   }
   return { stats: st, rate, timeline, bucket: bucketMs === 86400000 ? 'day' : 'hour', hours, medianMin, domains, engaged, problems, links, insights };

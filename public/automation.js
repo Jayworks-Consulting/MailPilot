@@ -3,6 +3,8 @@
 // Select a box to edit it in the side panel, drag it or use Alt + arrows to move it, press + on a connector to add one.
 import { createMenu } from './ui.js';
 import { icon } from './icons.js';
+import { recipes } from './sequences.js';
+import { unfilled } from './copychecks.js';
 import { senderFields, extraFroms } from './sender.js';
 
 export function initAutomations(h) {
@@ -32,26 +34,11 @@ export function initAutomations(h) {
   }[r.kind] || RULES[r.kind] || 'matches…');
 
   // ------------------------------------------------------------ ready-made starts
-  const mail = (subject, text, delay_days = 0) => ({ id: uid(), type: 'email', mode: 'text', subject, text, html: '', preheader: '', delay_days, delay_hours: 0, attach_ids: [], reply_mode: '', reply_to: '' });
+  const mail = (subject, text, delay_days = 0, preheader = '') => ({ id: uid(), type: 'email', mode: 'text', subject, text, html: '', preheader, delay_days, delay_hours: 0, attach_ids: [], reply_mode: '', reply_to: '' });
   const wait = (d) => ({ id: uid(), type: 'wait', delay_days: d, delay_hours: 0 });
   const tag = (t) => ({ id: uid(), type: 'tag', add: [t], remove: [] });
   const cond = (kind, yes, no, extra = {}) => ({ id: uid(), type: 'condition', rule: { kind, tag: '', list_id: null, field: '', value: '', days: 7, ...extra }, yes, no });
-  const RECIPES = [
-    ['welcome', 'mail', 'Welcome series', 'Greet new subscribers over a week: a hello, how to get started, and a friendly question.', 'list', () => [
-      mail('Welcome, {{first_name|there}}!', 'Hi {{first_name|there}},\n\nThanks for joining us. Here is what you can expect from us…\n\nTalk soon,'), wait(2),
-      mail('Here is how to get started', 'Hi {{first_name|there}},\n\nA quick guide to the three things most people do first…', 0), wait(3),
-      mail('A quick question for you', 'Hi {{first_name|there}},\n\nWhat would you most like to hear from us? Just hit reply and tell us.', 0)]],
-    ['nurture', 'branch', 'Follow up on interest', 'Send an email, then give contacts who clicked something different from contacts who did not.', 'list', () => [
-      mail('Something you might like', 'Hi {{first_name|there}},\n\nHere is something we think you will find useful: https://example.com', 0), wait(2),
-      cond('clicked_previous', [tag('interested'), mail('Great, here is more', 'Hi {{first_name|there}},\n\nSince you had a look, here is the next step…', 0)], [mail('Did you miss this?', 'Hi {{first_name|there}},\n\nIn case it got buried, here it is again: https://example.com', 0)]),
-      wait(3), mail('What next?', 'Hi {{first_name|there}},\n\nIf you would like to talk, just reply to this email.', 0)]],
-    ['winback', 'refresh', 'Win back quiet subscribers', 'Reach out to contacts who stopped opening, and tag the ones who never come back.', 'tag', () => [
-      mail('We miss you, {{first_name|there}}', 'Hi {{first_name|there}},\n\nIt has been a while. Is there anything you would like to see from us?', 0), wait(5),
-      cond('opened_previous', [tag('engaged')], [mail('Should we stay in touch?', 'Hi {{first_name|there}},\n\nIf you would rather not hear from us, no hard feelings: just unsubscribe below.', 0), wait(7), tag('cold')])]],
-    ['birthday', 'calendar', 'Birthday wish', 'A short note on the day. Needs a “Birthday” detail on your contacts.', 'date', () => [mail('Happy birthday, {{first_name|there}}!', 'Hi {{first_name|there}},\n\nWishing you a very happy birthday from all of us.', 0)]],
-    ['thanks', 'link', 'Thank people who click', 'When someone clicks a link, thank them and tag them so you can follow up.', 'click', () => [tag('clicked'), mail('Thanks for your interest', 'Hi {{first_name|there}},\n\nThanks for taking a look. If you have questions, just reply.', 0)]],
-    ['blank', 'plus', 'Start from nothing', 'An empty flow. Add your own steps.', '', () => []],
-  ];
+  const RECIPES = recipes({ mail, wait, tag, cond });
 
   // ------------------------------------------------------------ the list of automations
   const count = (nodes = []) => nodes.reduce((n, x) => n + 1 + (x.type === 'condition' ? count(x.yes) + count(x.no) : 0), 0);
@@ -136,7 +123,7 @@ export function initAutomations(h) {
     m.el.onclick = guard(async (e) => {
       const b = e.target.closest('[data-k]'); if (!b) return;
       const [k, , name, , trig, build] = RECIPES.find((r) => r[0] === b.dataset.k);
-      const triggers = trig === 'list' && cache.lists[0] ? [{ type: 'list_join', list_id: cache.lists[0].id }] : trig === 'tag' ? [{ type: 'tag_added', tag: 'inactive' }] : trig === 'date' ? [{ type: 'date', field: 'Birthday', offset_days: 0, repeat: 'yearly' }] : trig === 'click' ? [{ type: 'link_click', campaign_id: null, url_contains: '' }] : [];
+      const triggers = trig === 'list' && cache.lists[0] ? [{ type: 'list_join', list_id: cache.lists[0].id }] : trig.startsWith('tag') ? [{ type: 'tag_added', tag: trig.split(':')[1] || 'inactive' }] : trig === 'date' ? [{ type: 'date', field: 'Birthday', offset_days: 0, repeat: 'yearly' }] : trig === 'click' ? [{ type: 'link_click', campaign_id: null, url_contains: '' }] : [];
       const r = await api('/automations', 'POST', { name: k === 'blank' ? 'New automation' : name, account_id: cache.accounts.find((a) => a.type !== 'sink')?.id || cache.accounts[0]?.id, config: { triggers }, flow: build() });
       m.close(); go('#/automation/' + r.id);
     });
@@ -186,6 +173,8 @@ export function initAutomations(h) {
           if (n.type === 'email') {
             if (!(n.subject || '').trim()) p(n.id, 'error', 'This email has no subject.');
             if (!((n.mode === 'text' ? n.text : n.html) || '').trim()) p(n.id, 'error', 'This email has nothing written in it yet.');
+            const gap = unfilled(n.subject, n.preheader, n.mode === 'text' ? n.text : n.html);
+            if (gap) p(n.id, 'error', `Replace ${gap} with your own words.`);
           } else if (n.type === 'condition') {
             const r = n.rule || {};
             if ((r.kind === 'has_tag' && !r.tag) || (r.kind === 'in_list' && !r.list_id) || (r.kind === 'field_equals' && !r.field)) p(n.id, 'error', 'Finish the question in this if / else.');

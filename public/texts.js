@@ -1,5 +1,6 @@
 // Texts: SMS and WhatsApp campaigns next to email.
 // Only people who said yes to texts on that channel are ever texted, every marketing text carries "Reply STOP", and nothing goes out at night.
+import { textTips } from './copychecks.js';
 import { icon } from './icons.js';
 
 export function initTexts(h) {
@@ -59,7 +60,7 @@ export function initTexts(h) {
     const collect = () => ({ name: $('#t-name').value, channel: $('#t-ch').value, body: $('#t-body').value, content_sid: $('#t-sid').value, content_vars: $('#t-vars').value, audience: aud });
     const refreshCount = debounce(guard(async () => {
       const p = await api('/texts/preview', 'POST', { body: $('#t-body').value, channel: $('#t-ch').value });
-      $('#t-count').innerHTML = `${p.length} characters · <b>${p.parts}</b> message${p.parts === 1 ? '' : 's'} per person${p.encoding === 'unicode' ? ' (an emoji or accented letter makes each message shorter)' : ''}. Reads, with the opt-out line: <i style="white-space:pre-wrap">${esc(p.text)}</i>`;
+      $('#t-count').innerHTML = `${p.length} characters · <b>${p.parts}</b> message${p.parts === 1 ? '' : 's'} per person${p.encoding === 'unicode' ? ' (an emoji or accented letter makes each message shorter)' : ''}. Reads, with the opt-out line: <i style="white-space:pre-wrap">${esc(p.text)}</i>${textTips($('#t-body').value, [document.querySelector('.ws-name b')?.textContent]).map((t) => `<br>Tip: ${esc(t)}`).join('')}`;
     }));
     const refreshAud = debounce(guard(async () => {
       const a = await api('/texts/audience', 'POST', { audience: aud, channel: $('#t-ch').value });
